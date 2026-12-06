@@ -13,7 +13,11 @@ from tqdm import tqdm
 
 from be.config import settings
 from be.infrastructure.image_index import build_file_index, resolve_image_path
-from be.infrastructure.metadata_db import get_image_paths_ordered, update_atlas_mappings
+from be.infrastructure.metadata_db import (
+    extract_video_id,
+    get_image_paths_ordered,
+    update_atlas_mappings,
+)
 
 
 def render_tile(
@@ -110,7 +114,30 @@ def main() -> None:
     workers = max(1, settings.NUM_WORKERS)
     mp_ctx = multiprocessing.get_context("fork" if sys.platform != "win32" else "spawn")
 
-    tasks = ((idx, resolved_paths[idx], tile_size) for idx in range(total_rows))
+    if "cluster" in viz_table.column_names:
+        clusters_arr = viz_table.column("cluster").to_numpy(zero_copy_only=False)
+        xs_arr = (
+            viz_table.column("x").to_numpy(zero_copy_only=False)
+            if "x" in viz_table.column_names
+            else np.zeros(total_rows, dtype=np.float32)
+        )
+        pack_order = sorted(
+            range(total_rows),
+            key=lambda idx: (
+                int(clusters_arr[idx]),
+                vid if (vid := extract_video_id(str(image_paths[idx]))) else "~",
+                str(image_paths[idx]),
+                float(xs_arr[idx]),
+            ),
+        )
+        print(
+            "[INFO] Sortowanie kafelków w atlasach według (cluster, video_id, image_path) "
+            "dla spójności wizualnej i grupowania gier..."
+        )
+    else:
+        pack_order = list(range(total_rows))
+
+    tasks = ((int(idx), resolved_paths[int(idx)], tile_size) for idx in pack_order)
     pending_saves: list[Future[None]] = []
 
     with (
