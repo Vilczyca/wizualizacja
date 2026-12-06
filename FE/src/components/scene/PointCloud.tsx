@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useMemo, useRef } from "react";
+import { Suspense, useMemo, useRef } from "react";
 import { useFrame, useLoader } from "@react-three/fiber";
 import {
   Box3,
@@ -133,18 +133,20 @@ function AtlasPoints({
   onPointSelect: (idx: number) => void;
 }) {
   const filename = `atlas_${String(group.atlasId).padStart(4, "0")}.webp`;
-  const texture = useLoader(
+  const sourceTexture = useLoader(
     TextureLoader,
     `${API_BASE_URL}/api/atlases/${filename}`,
   );
 
-  useEffect(() => {
+  const texture = useMemo(() => {
+    const texture = sourceTexture.clone();
     texture.colorSpace = SRGBColorSpace;
     texture.minFilter = LinearFilter;
     texture.magFilter = LinearFilter;
     texture.generateMipmaps = false;
     texture.needsUpdate = true;
-  }, [texture]);
+    return texture;
+  }, [sourceTexture]);
 
   const geometry = useMemo(() => {
     const geometry = new BufferGeometry();
