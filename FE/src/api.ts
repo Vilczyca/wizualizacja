@@ -1,5 +1,7 @@
 import { tableFromIPC } from "apache-arrow";
 
+export const API_BASE_URL = "http://127.0.0.1:8000";
+
 export type Point = {
   x: number;
   y: number;
@@ -10,7 +12,7 @@ export type Point = {
 };
 
 export async function loadPoints(): Promise<Point[]> {
-  const response = await fetch("http://127.0.0.1:8000/api/viz-data", {
+  const response = await fetch(`${API_BASE_URL}/api/viz-data`, {
     cache: "no-store",
   });
   if (!response.ok) throw new Error(`API: ${response.status}`);

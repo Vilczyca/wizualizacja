@@ -1,10 +1,62 @@
-import { useMemo, useRef } from "react";
-import { useFrame } from "@react-three/fiber";
-import { Box3, BufferAttribute, Matrix4 } from "three";
+import { Suspense, useEffect, useMemo, useRef } from "react";
+import { useFrame, useLoader } from "@react-three/fiber";
+import {
+  Box3,
+  BufferAttribute,
+  BufferGeometry,
+  LinearFilter,
+  Matrix4,
+  ShaderMaterial,
+  SRGBColorSpace,
+  TextureLoader,
+} from "three";
 import { BoundingBox, type PointCloudBounds } from "./BoundingBox";
-import type { Point } from "../../api";
+import { API_BASE_URL, type Point } from "../../api";
 
 const STATS_UPDATE_INTERVAL = 0.1;
+const ATLAS_GRID_SIZE = 32;
+const ATLAS_TILE_SIZE = 64;
+
+interface AtlasPointGroup {
+  atlasId: number;
+  positions: Float32Array;
+  tileIndices: Float32Array;
+}
+
+const vertexShader = `
+  attribute float tileIndex;
+  uniform float pointSize;
+  varying float vTileIndex;
+
+  void main() {
+    vec4 viewPosition = modelViewMatrix * vec4(position, 1.0);
+    gl_Position = projectionMatrix * viewPosition;
+    gl_PointSize = pointSize * (300.0 / max(1.0, -viewPosition.z));
+    vTileIndex = tileIndex;
+  }
+`;
+
+const fragmentShader = `
+  uniform sampler2D atlas;
+  uniform float atlasGridSize;
+  uniform float atlasTileSize;
+  varying float vTileIndex;
+
+  void main() {
+    float column = mod(vTileIndex, atlasGridSize);
+    float row = floor(vTileIndex / atlasGridSize);
+    float inset = 0.5 / atlasTileSize;
+    vec2 tileUv = mix(vec2(inset), vec2(1.0 - inset), gl_PointCoord);
+    vec2 atlasUv = vec2(
+      (column + tileUv.x) / atlasGridSize,
+      1.0 - (row + tileUv.y) / atlasGridSize
+    );
+
+    gl_FragColor = texture2D(atlas, atlasUv);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
 
 export interface PointCloudStats {
   visibleCount: number;
@@ -71,14 +123,67 @@ function getVisiblePointStats(
   };
 }
 
+function AtlasPoints({ group }: { group: AtlasPointGroup }) {
+  const filename = `atlas_${String(group.atlasId).padStart(4, "0")}.webp`;
+  const texture = useLoader(
+    TextureLoader,
+    `${API_BASE_URL}/api/atlases/${filename}`,
+  );
+
+  useEffect(() => {
+    texture.colorSpace = SRGBColorSpace;
+    texture.minFilter = LinearFilter;
+    texture.magFilter = LinearFilter;
+    texture.generateMipmaps = false;
+    texture.needsUpdate = true;
+  }, [texture]);
+
+  const geometry = useMemo(() => {
+    const geometry = new BufferGeometry();
+    geometry.setAttribute("position", new BufferAttribute(group.positions, 3));
+    geometry.setAttribute("tileIndex", new BufferAttribute(group.tileIndices, 1));
+    geometry.computeBoundingSphere();
+    return geometry;
+  }, [group]);
+
+  const material = useMemo(
+    () =>
+      new ShaderMaterial({
+        uniforms: {
+          atlas: { value: texture },
+          atlasGridSize: { value: ATLAS_GRID_SIZE },
+          atlasTileSize: { value: ATLAS_TILE_SIZE },
+          pointSize: { value: 0.5 },
+        },
+        vertexShader,
+        fragmentShader,
+      }),
+    [texture],
+  );
+
+  return <points geometry={geometry} material={material} />;
+}
+
 export function PointCloud({ points, cameraPosition, onStatsChange }: PointCloudProps) {
-  const { positions, bounds } = useMemo(() => {
+  const { positions, bounds, atlasGroups } = useMemo(() => {
     const positions = new Float32Array(points.length * 3);
+    const groups = new Map<number, { positions: number[]; tileIndices: number[] }>();
 
     points.forEach((point, i) => {
       positions[i * 3] = point.x;
       positions[i * 3 + 1] = point.y;
       positions[i * 3 + 2] = point.z;
+
+      if (point.atlas_id < 0 || point.tile_index < 0) return;
+
+      let group = groups.get(point.atlas_id);
+      if (!group) {
+        group = { positions: [], tileIndices: [] };
+        groups.set(point.atlas_id, group);
+      }
+
+      group.positions.push(point.x, point.y, point.z);
+      group.tileIndices.push(point.tile_index);
     });
 
     const box = new Box3().setFromBufferAttribute(new BufferAttribute(positions, 3));
@@ -93,6 +198,11 @@ export function PointCloud({ points, cameraPosition, onStatsChange }: PointCloud
         minZ: box.min.z,
         maxZ: box.max.z,
       } satisfies PointCloudBounds,
+      atlasGroups: Array.from(groups, ([atlasId, group]) => ({
+        atlasId,
+        positions: new Float32Array(group.positions),
+        tileIndices: new Float32Array(group.tileIndices),
+      })),
     };
   }, [points]);
 
@@ -122,12 +232,11 @@ export function PointCloud({ points, cameraPosition, onStatsChange }: PointCloud
 
   return (
     <group>
-      <points>
-        <bufferGeometry>
-          <bufferAttribute attach="attributes-position" args={[positions, 3]} />
-        </bufferGeometry>
-        <pointsMaterial color="#ffffff" size={0.4} sizeAttenuation />
-      </points>
+      {atlasGroups.map((group) => (
+        <Suspense key={group.atlasId} fallback={null}>
+          <AtlasPoints group={group} />
+        </Suspense>
+      ))}
       <BoundingBox bounds={bounds} cameraPosition={cameraPosition} />
     </group>
   );
