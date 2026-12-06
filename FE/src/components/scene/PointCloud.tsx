@@ -21,6 +21,7 @@ interface AtlasPointGroup {
   atlasId: number;
   positions: Float32Array;
   tileIndices: Float32Array;
+  pointIndices: number[];
 }
 
 const vertexShader = `
@@ -167,7 +168,10 @@ function AtlasPoints({ group }: { group: AtlasPointGroup }) {
 export function PointCloud({ points, cameraPosition, onStatsChange }: PointCloudProps) {
   const { positions, bounds, atlasGroups } = useMemo(() => {
     const positions = new Float32Array(points.length * 3);
-    const groups = new Map<number, { positions: number[]; tileIndices: number[] }>();
+    const groups = new Map<
+      number,
+      { positions: number[]; tileIndices: number[]; pointIndices: number[] }
+    >();
 
     points.forEach((point, i) => {
       positions[i * 3] = point.x;
@@ -178,12 +182,13 @@ export function PointCloud({ points, cameraPosition, onStatsChange }: PointCloud
 
       let group = groups.get(point.atlas_id);
       if (!group) {
-        group = { positions: [], tileIndices: [] };
+        group = { positions: [], tileIndices: [], pointIndices: [] };
         groups.set(point.atlas_id, group);
       }
 
       group.positions.push(point.x, point.y, point.z);
       group.tileIndices.push(point.tile_index);
+      group.pointIndices.push(i);
     });
 
     const box = new Box3().setFromBufferAttribute(new BufferAttribute(positions, 3));
@@ -202,6 +207,7 @@ export function PointCloud({ points, cameraPosition, onStatsChange }: PointCloud
         atlasId,
         positions: new Float32Array(group.positions),
         tileIndices: new Float32Array(group.tileIndices),
+        pointIndices: group.pointIndices,
       })),
     };
   }, [points]);
