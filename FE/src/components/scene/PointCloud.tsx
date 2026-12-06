@@ -69,6 +69,7 @@ interface PointCloudProps {
   points: Point[];
   cameraPosition: [number, number, number];
   onStatsChange: (stats: PointCloudStats) => void;
+  onPointSelect: (idx: number) => void;
 }
 
 function getVisiblePointStats(
@@ -124,7 +125,13 @@ function getVisiblePointStats(
   };
 }
 
-function AtlasPoints({ group }: { group: AtlasPointGroup }) {
+function AtlasPoints({
+  group,
+  onPointSelect,
+}: {
+  group: AtlasPointGroup;
+  onPointSelect: (idx: number) => void;
+}) {
   const filename = `atlas_${String(group.atlasId).padStart(4, "0")}.webp`;
   const texture = useLoader(
     TextureLoader,
@@ -162,10 +169,28 @@ function AtlasPoints({ group }: { group: AtlasPointGroup }) {
     [texture],
   );
 
-  return <points geometry={geometry} material={material} />;
+  return (
+    <points
+      geometry={geometry}
+      material={material}
+      onClick={(event) => {
+        event.stopPropagation();
+        const groupIndex = event.index;
+        if (groupIndex !== undefined) {
+          const pointIndex = group.pointIndices[groupIndex];
+          if (pointIndex !== undefined) onPointSelect(pointIndex);
+        }
+      }}
+    />
+  );
 }
 
-export function PointCloud({ points, cameraPosition, onStatsChange }: PointCloudProps) {
+export function PointCloud({
+  points,
+  cameraPosition,
+  onStatsChange,
+  onPointSelect,
+}: PointCloudProps) {
   const { positions, bounds, atlasGroups } = useMemo(() => {
     const positions = new Float32Array(points.length * 3);
     const groups = new Map<
@@ -240,7 +265,7 @@ export function PointCloud({ points, cameraPosition, onStatsChange }: PointCloud
     <group>
       {atlasGroups.map((group) => (
         <Suspense key={group.atlasId} fallback={null}>
-          <AtlasPoints group={group} />
+          <AtlasPoints group={group} onPointSelect={onPointSelect} />
         </Suspense>
       ))}
       <BoundingBox bounds={bounds} cameraPosition={cameraPosition} />

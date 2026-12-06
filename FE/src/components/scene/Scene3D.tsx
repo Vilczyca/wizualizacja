@@ -10,7 +10,13 @@ import { Canvas } from "@react-three/fiber";
 import { GizmoHelper, GizmoViewport, OrbitControls } from "@react-three/drei";
 import { PointCloud, type PointCloudStats } from "./PointCloud";
 import { ZoomControl } from "../ui/ZoomControl";
-import { loadPoints, type Point } from "../../api";
+import {
+  API_BASE_URL,
+  loadPoints,
+  loadSample,
+  type Point,
+  type SampleDetail,
+} from "../../api";
 
 const MIN_DISTANCE = 12;
 const MAX_DISTANCE = 200;
@@ -43,6 +49,9 @@ function zoomToDistance(zoom: number) {
 export function Scene3D() {
   const [points, setPoints] = useState<Point[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [selectedSample, setSelectedSample] = useState<SampleDetail | null>(null);
+  const [sampleLoading, setSampleLoading] = useState(false);
+  const [sampleError, setSampleError] = useState<string | null>(null);
 
   useEffect(() => {
     loadPoints()
@@ -51,6 +60,28 @@ export function Scene3D() {
         setError(err instanceof Error ? err.message : "Błąd pobierania danych"),
       );
   }, []);
+
+  const handlePointSelect = useCallback(async (idx: number) => {
+    setSelectedSample(null);
+    setSampleError(null);
+    setSampleLoading(true);
+
+    try {
+      setSelectedSample(await loadSample(idx));
+    } catch (err) {
+      setSampleError(
+        err instanceof Error ? err.message : "Nie udało się pobrać szczegółów kadru",
+      );
+    } finally {
+      setSampleLoading(false);
+    }
+  }, []);
+
+  const closeSamplePreview = () => {
+    setSelectedSample(null);
+    setSampleError(null);
+    setSampleLoading(false);
+  };
 
   const controlsRef = useRef<ComponentRef<typeof OrbitControls>>(null);
   const [zoom, setZoom] = useState(distanceToZoom(50));
@@ -132,6 +163,7 @@ export function Scene3D() {
             points={points}
             cameraPosition={cameraPosition}
             onStatsChange={handleStatsChange}
+            onPointSelect={handlePointSelect}
           />
         )}
 
@@ -191,6 +223,44 @@ export function Scene3D() {
         </span>
       </div>
       <ZoomControl value={zoom} onChange={handleZoomChange} />
+      {(sampleLoading || sampleError || selectedSample) && (
+        <div className="modal-backdrop" onClick={closeSamplePreview}>
+          <section
+            className="modal-panel sample-preview-panel"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="sample-preview-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <p className="modal-eyebrow">Podgląd kadru</p>
+            <h2 className="modal-title" id="sample-preview-title">
+              {sampleLoading
+                ? "Ładowanie..."
+                : sampleError
+                  ? "Błąd"
+                  : selectedSample?.category || "Kadr"}
+            </h2>
+            {sampleError && <p className="modal-description">{sampleError}</p>}
+            {selectedSample && (
+              <>
+                {selectedSample.caption && (
+                  <p className="modal-description">{selectedSample.caption}</p>
+                )}
+                <img
+                  className="sample-preview-image"
+                  src={`${API_BASE_URL}${selectedSample.image_url}`}
+                  alt={selectedSample.caption || "Podgląd kadru"}
+                />
+              </>
+            )}
+            <div className="modal-footer">
+              <button className="modal-close-button" onClick={closeSamplePreview}>
+                Zamknij
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }

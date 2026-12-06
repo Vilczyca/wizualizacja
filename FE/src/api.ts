@@ -12,6 +12,13 @@ export type Point = {
   tile_index: number;
 };
 
+export type SampleDetail = {
+  idx: number;
+  image_url: string;
+  category: string;
+  caption: string;
+};
+
 export async function loadPoints(): Promise<Point[]> {
   const response = await fetch(`${API_BASE_URL}/api/viz-data`, {
     cache: "no-store",
@@ -38,4 +45,10 @@ export async function loadPoints(): Promise<Point[]> {
     atlas_id: Number(atlasId.get(i)),
     tile_index: Number(tileIndex.get(i)),
   }));
+}
+
+export async function loadSample(idx: number): Promise<SampleDetail> {
+  const response = await fetch(`${API_BASE_URL}/api/samples/${idx}`);
+  if (!response.ok) throw new Error(`API: ${response.status}`);
+  return response.json();
 }
