@@ -1,10 +1,9 @@
 import { useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import { Box3, BufferAttribute, Matrix4 } from "three";
-import { Generator, inBox } from "maath/random";
 import { BoundingBox, type PointCloudBounds } from "./BoundingBox";
+import type { Point } from "../../api";
 
-const DUMMY_COUNT = 10000;
 const STATS_UPDATE_INTERVAL = 0.1;
 
 export interface PointCloudStats {
@@ -14,6 +13,7 @@ export interface PointCloudStats {
 }
 
 interface PointCloudProps {
+  points: Point[];
   cameraPosition: [number, number, number];
   onStatsChange: (stats: PointCloudStats) => void;
 }
@@ -71,13 +71,15 @@ function getVisiblePointStats(
   };
 }
 
-export function PointCloud({ cameraPosition, onStatsChange }: PointCloudProps) {
+export function PointCloud({ points, cameraPosition, onStatsChange }: PointCloudProps) {
   const { positions, bounds } = useMemo(() => {
-    const positions = inBox(
-      new Float32Array(DUMMY_COUNT * 3),
-      { sides: 100, center: [0, 0, 0] },
-      new Generator(123456789),
-    ) as Float32Array;
+    const positions = new Float32Array(points.length * 3);
+
+    points.forEach((point, i) => {
+      positions[i * 3] = point.x;
+      positions[i * 3 + 1] = point.y;
+      positions[i * 3 + 2] = point.z;
+    });
 
     const box = new Box3().setFromBufferAttribute(new BufferAttribute(positions, 3));
 
@@ -92,7 +94,8 @@ export function PointCloud({ cameraPosition, onStatsChange }: PointCloudProps) {
         maxZ: box.max.z,
       } satisfies PointCloudBounds,
     };
-  }, []);
+  }, [points]);
+
   const viewProjection = useMemo(() => new Matrix4(), []);
   const lastViewProjection = useRef(new Matrix4());
   const hasScanned = useRef(false);

@@ -2,6 +2,7 @@ import {
   useCallback,
   useRef,
   useState,
+  useEffect,
   type ComponentRef,
   type PointerEvent as ReactPointerEvent,
 } from "react";
@@ -9,6 +10,7 @@ import { Canvas } from "@react-three/fiber";
 import { GizmoHelper, GizmoViewport, OrbitControls } from "@react-three/drei";
 import { PointCloud, type PointCloudStats } from "./PointCloud";
 import { ZoomControl } from "../ui/ZoomControl";
+import { loadPoints, type Point } from "../../api";
 
 const MIN_DISTANCE = 12;
 const MAX_DISTANCE = 200;
@@ -20,6 +22,7 @@ const coordinateFormatter = new Intl.NumberFormat("pl-PL", {
   minimumFractionDigits: 1,
   maximumFractionDigits: 1,
 });
+
 
 function formatRange(min: number | undefined, max: number | undefined) {
   if (min === undefined || max === undefined) return "[—, —]";
@@ -38,6 +41,17 @@ function zoomToDistance(zoom: number) {
 }
 
 export function Scene3D() {
+  const [points, setPoints] = useState<Point[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    loadPoints()
+      .then(setPoints)
+      .catch((err: unknown) =>
+        setError(err instanceof Error ? err.message : "Błąd pobierania danych"),
+      );
+  }, []);
+
   const controlsRef = useRef<ComponentRef<typeof OrbitControls>>(null);
   const [zoom, setZoom] = useState(distanceToZoom(50));
   const [cameraPosition, setCameraPosition] = useState<[number, number, number]>([
@@ -94,6 +108,12 @@ export function Scene3D() {
       onPointerMove={handlePointerMove}
       onPointerLeave={() => setIsGizmoHovered(false)}
     >
+      {error ? (
+        <p>{error}</p>
+      ) : (
+        <p>{points ? `Pobrano ${points.length} punktów` : "Pobieranie punktów..."}</p>
+      )}
+
       <Canvas
         camera={{ position: [0, 0, 50], fov: 60 }}
         dpr={[1, 1.5]}
@@ -107,10 +127,13 @@ export function Scene3D() {
           onChange={handleControlsChange}
         />
 
-        <PointCloud
-          cameraPosition={cameraPosition}
-          onStatsChange={handleStatsChange}
-        />
+        {points && (
+          <PointCloud
+            points={points}
+            cameraPosition={cameraPosition}
+            onStatsChange={handleStatsChange}
+          />
+        )}
 
         <GizmoHelper
           alignment="bottom-left"
