@@ -166,7 +166,7 @@ def main() -> None:
     )
 
     tmp_viz_path = VIZ_DATA_PATH.with_suffix(".arrow.tmp")
-    feather.write_feather(viz_table, tmp_viz_path)
+    feather.write_feather(viz_table, tmp_viz_path, compression="uncompressed")
     os.replace(tmp_viz_path, VIZ_DATA_PATH)
 
     size_mb = VIZ_DATA_PATH.stat().st_size / (1024**2)

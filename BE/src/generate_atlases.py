@@ -169,7 +169,7 @@ def main() -> None:
     )
 
     tmp_viz_path = settings.VIZ_DATA_PATH.with_suffix(".arrow.tmp")
-    feather.write_feather(viz_table, tmp_viz_path)
+    feather.write_feather(viz_table, tmp_viz_path, compression="uncompressed")
     os.replace(tmp_viz_path, settings.VIZ_DATA_PATH)
 
     if settings.METADATA_DB_PATH.exists():
