@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 
 BE_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = BE_ROOT.parent
 
 
 def _load_dotenv(env_path: Path) -> None:
@@ -26,6 +27,7 @@ def _load_dotenv(env_path: Path) -> None:
         os.environ.setdefault(key, value)
 
 
+_load_dotenv(PROJECT_ROOT / ".env")
 _load_dotenv(BE_ROOT / ".env")
 
 
@@ -56,6 +58,10 @@ def _resolve_path(env_name: str, default_path: Path) -> Path:
     cwd_candidate = (Path.cwd() / candidate).resolve()
     if cwd_candidate.exists():
         return cwd_candidate
+
+    project_candidate = (PROJECT_ROOT / candidate).resolve()
+    if project_candidate.exists():
+        return project_candidate
 
     return (BE_ROOT / candidate).resolve()
 
