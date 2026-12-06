@@ -287,6 +287,78 @@ def search_samples_fts(
         conn.close()
 
 
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def get_atlas_tile_by_image_path(rel_path: str) -> tuple[int, int] | None:
+    """Wyszukuje (atlas_id, tile_index) po ścieżce image_path w metadata.db."""
+    if not settings.METADATA_DB_PATH.exists():
+        return None
+
+    clean = rel_path.strip().replace("\\", "/")
+    if not clean:
+        return None
+
+    without_dot = clean.lstrip("/").removeprefix("./")
+    if not without_dot:
+        return None
+
+    with_dot = f"./{without_dot}"
+    basename = without_dot.rsplit("/", 1)[-1]
+
+    conn = _open_readonly_connection()
+    try:
+        row = conn.execute(
+            "SELECT atlas_id, tile_index FROM samples WHERE image_path = ? LIMIT 1;",
+            (rel_path,),
+        ).fetchone()
+
+        if row is None:
+            row = conn.execute(
+                """
+                SELECT atlas_id, tile_index
+                FROM samples
+                WHERE image_path IN (?, ?, ?)
+                LIMIT 1;
+                """,
+                (clean, without_dot, with_dot),
+            ).fetchone()
+
+        if row is None and "/" in without_dot:
+            row = conn.execute(
+                """
+                SELECT atlas_id, tile_index
+                FROM samples
+                WHERE image_path LIKE ? ESCAPE '\\'
+                LIMIT 1;
+                """,
+                (f"%/{_escape_like(without_dot)}",),
+            ).fetchone()
+
+        if row is None and basename:
+            row = conn.execute(
+                """
+                SELECT atlas_id, tile_index
+                FROM samples
+                WHERE image_path = ? OR image_path LIKE ? ESCAPE '\\'
+                LIMIT 1;
+                """,
+                (basename, f"%/{_escape_like(basename)}"),
+            ).fetchone()
+
+        if row is None:
+            return None
+
+        atlas_id = int(row["atlas_id"])
+        tile_index = int(row["tile_index"])
+        if atlas_id >= 0 and tile_index >= 0:
+            return atlas_id, tile_index
+        return None
+    finally:
+        conn.close()
+
+
 def get_dataset_bounds() -> tuple[int, dict[str, list[float]]]:
     conn = _open_readonly_connection()
     try:
