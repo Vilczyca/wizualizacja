@@ -19,6 +19,41 @@ export type SampleDetail = {
   caption: string;
 };
 
+export type UserSample = {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  category: string;
+  caption: string;
+  image_url: string;
+  thumb_url: string;
+  created_at: string;
+};
+
+async function getApiError(response: Response): Promise<Error> {
+  const bodyText = await response.text();
+  if (bodyText) {
+    try {
+      const body: unknown = JSON.parse(bodyText);
+      if (
+        typeof body === "object" &&
+        body !== null &&
+        "detail" in body &&
+        typeof body.detail === "string"
+      ) {
+        return new Error(body.detail);
+      }
+    } catch {
+      return new Error(bodyText);
+    }
+
+    return new Error(bodyText);
+  }
+
+  return new Error(`API: ${response.status}`);
+}
+
 export async function loadPoints(): Promise<Point[]> {
   const response = await fetch(`${API_BASE_URL}/api/viz-data`, {
     cache: "no-store",
@@ -50,5 +85,29 @@ export async function loadPoints(): Promise<Point[]> {
 export async function loadSample(idx: number): Promise<SampleDetail> {
   const response = await fetch(`${API_BASE_URL}/api/samples/${idx}`);
   if (!response.ok) throw new Error(`API: ${response.status}`);
+  return response.json();
+}
+
+export async function uploadSample(
+  file: File,
+  caption: string,
+  category: string,
+): Promise<UserSample> {
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("caption", caption);
+  formData.append("category", category);
+
+  const response = await fetch(`${API_BASE_URL}/api/infer`, {
+    method: "POST",
+    body: formData,
+  });
+  if (!response.ok) throw await getApiError(response);
+  return response.json();
+}
+
+export async function loadUserSamples(): Promise<UserSample[]> {
+  const response = await fetch(`${API_BASE_URL}/api/user-samples`);
+  if (!response.ok) throw await getApiError(response);
   return response.json();
 }

@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useMemo,
   useRef,
   useState,
   useEffect,
@@ -12,10 +13,12 @@ import { PointCloud, type PointCloudStats } from "./PointCloud";
 import { ZoomControl } from "../ui/ZoomControl";
 import {
   API_BASE_URL,
+  loadUserSamples,
   loadPoints,
   loadSample,
   type Point,
   type SampleDetail,
+  type UserSample,
 } from "../../api";
 
 const MIN_DISTANCE = 12;
@@ -46,12 +49,20 @@ function zoomToDistance(zoom: number) {
   return MAX_DISTANCE * (MIN_DISTANCE / MAX_DISTANCE) ** (zoom / 100);
 }
 
-export function Scene3D() {
+type Scene3DProps = {
+  uploadedSamples: UserSample[];
+};
+
+type PreviewSample = Pick<SampleDetail, "image_url" | "category" | "caption">;
+
+export function Scene3D({ uploadedSamples }: Scene3DProps) {
   const [points, setPoints] = useState<Point[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [selectedSample, setSelectedSample] = useState<SampleDetail | null>(null);
+  const [selectedSample, setSelectedSample] = useState<PreviewSample | null>(null);
   const [sampleLoading, setSampleLoading] = useState(false);
   const [sampleError, setSampleError] = useState<string | null>(null);
+  const [savedUserSamples, setSavedUserSamples] = useState<UserSample[]>([]);
+  const [userSamplesError, setUserSamplesError] = useState<string | null>(null);
 
   useEffect(() => {
     loadPoints()
@@ -60,6 +71,34 @@ export function Scene3D() {
         setError(err instanceof Error ? err.message : "Błąd pobierania danych"),
       );
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    loadUserSamples()
+      .then((samples) => {
+        if (active) setSavedUserSamples(samples);
+      })
+      .catch((err: unknown) => {
+        if (active) {
+          setUserSamplesError(
+            err instanceof Error
+              ? err.message
+              : "Nie udało się pobrać wcześniej dodanych zdjęć",
+          );
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const userSamples = useMemo(() => {
+    const samplesById = new Map<string, UserSample>();
+    savedUserSamples.forEach((sample) => samplesById.set(sample.id, sample));
+    uploadedSamples.forEach((sample) => samplesById.set(sample.id, sample));
+    return Array.from(samplesById.values());
+  }, [savedUserSamples, uploadedSamples]);
 
   const handlePointSelect = useCallback(async (idx: number) => {
     setSelectedSample(null);
@@ -75,6 +114,12 @@ export function Scene3D() {
     } finally {
       setSampleLoading(false);
     }
+  }, []);
+
+  const handleUserSampleSelect = useCallback((sample: UserSample) => {
+    setSampleError(null);
+    setSampleLoading(false);
+    setSelectedSample(sample);
   }, []);
 
   const closeSamplePreview = () => {
@@ -144,6 +189,11 @@ export function Scene3D() {
       ) : (
         <p>{points ? `Pobrano ${points.length} punktów` : "Pobieranie punktów..."}</p>
       )}
+      {userSamplesError && (
+        <p className="upload-error" role="alert">
+          Nie udało się pobrać wcześniej dodanych zdjęć: {userSamplesError}
+        </p>
+      )}
 
       <Canvas
         camera={{ position: [0, 0, 50], fov: 60 }}
@@ -161,9 +211,11 @@ export function Scene3D() {
         {points && (
           <PointCloud
             points={points}
+            userSamples={userSamples}
             cameraPosition={cameraPosition}
             onStatsChange={handleStatsChange}
             onPointSelect={handlePointSelect}
+            onUserSampleSelect={handleUserSampleSelect}
           />
         )}
 

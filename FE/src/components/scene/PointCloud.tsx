@@ -1,4 +1,4 @@
-import { Suspense, useMemo, useRef } from "react";
+import { Suspense, useEffect, useMemo, useRef } from "react";
 import { useFrame, useLoader } from "@react-three/fiber";
 import {
   Box3,
@@ -8,10 +8,11 @@ import {
   Matrix4,
   ShaderMaterial,
   SRGBColorSpace,
+  SpriteMaterial,
   TextureLoader,
 } from "three";
 import { BoundingBox, type PointCloudBounds } from "./BoundingBox";
-import { API_BASE_URL, type Point } from "../../api";
+import { API_BASE_URL, type Point, type UserSample } from "../../api";
 
 const STATS_UPDATE_INTERVAL = 0.1;
 const ATLAS_GRID_SIZE = 32;
@@ -67,9 +68,11 @@ export interface PointCloudStats {
 
 interface PointCloudProps {
   points: Point[];
+  userSamples: UserSample[];
   cameraPosition: [number, number, number];
   onStatsChange: (stats: PointCloudStats) => void;
   onPointSelect: (idx: number) => void;
+  onUserSampleSelect: (sample: UserSample) => void;
 }
 
 function getVisiblePointStats(
@@ -187,14 +190,60 @@ function AtlasPoints({
   );
 }
 
+function UserSampleMarker({
+  sample,
+  onSelect,
+}: {
+  sample: UserSample;
+  onSelect: (sample: UserSample) => void;
+}) {
+  const sourceTexture = useLoader(
+    TextureLoader,
+    `${API_BASE_URL}${sample.thumb_url}`,
+  );
+  const texture = useMemo(() => {
+    const clonedTexture = sourceTexture.clone();
+    clonedTexture.colorSpace = SRGBColorSpace;
+    clonedTexture.minFilter = LinearFilter;
+    clonedTexture.magFilter = LinearFilter;
+    clonedTexture.needsUpdate = true;
+    return clonedTexture;
+  }, [sourceTexture]);
+
+  const material = useMemo(
+    () =>
+      new SpriteMaterial({
+        map: texture,
+        transparent: true,
+        alphaTest: 0.05,
+        depthWrite: false,
+      }),
+    [texture],
+  );
+
+  return (
+    <sprite
+      position={[sample.x, sample.y, sample.z]}
+      scale={[0.7, 0.7, 1]}
+      material={material}
+      onClick={(event) => {
+        event.stopPropagation();
+        onSelect(sample);
+      }}
+    />
+  );
+}
+
 export function PointCloud({
   points,
+  userSamples,
   cameraPosition,
   onStatsChange,
   onPointSelect,
+  onUserSampleSelect,
 }: PointCloudProps) {
   const { positions, bounds, atlasGroups } = useMemo(() => {
-    const positions = new Float32Array(points.length * 3);
+    const positions = new Float32Array((points.length + userSamples.length) * 3);
     const groups = new Map<
       number,
       { positions: number[]; tileIndices: number[]; pointIndices: number[] }
@@ -218,6 +267,13 @@ export function PointCloud({
       group.pointIndices.push(i);
     });
 
+    userSamples.forEach((sample, index) => {
+      const positionIndex = (points.length + index) * 3;
+      positions[positionIndex] = sample.x;
+      positions[positionIndex + 1] = sample.y;
+      positions[positionIndex + 2] = sample.z;
+    });
+
     const box = new Box3().setFromBufferAttribute(new BufferAttribute(positions, 3));
 
     return {
@@ -237,12 +293,16 @@ export function PointCloud({
         pointIndices: group.pointIndices,
       })),
     };
-  }, [points]);
+  }, [points, userSamples]);
 
   const viewProjection = useMemo(() => new Matrix4(), []);
   const lastViewProjection = useRef(new Matrix4());
   const hasScanned = useRef(false);
   const lastScanTime = useRef(-Infinity);
+
+  useEffect(() => {
+    hasScanned.current = false;
+  }, [positions]);
 
   useFrame(({ camera, clock }) => {
     if (clock.elapsedTime - lastScanTime.current < STATS_UPDATE_INTERVAL) return;
@@ -268,6 +328,11 @@ export function PointCloud({
       {atlasGroups.map((group) => (
         <Suspense key={group.atlasId} fallback={null}>
           <AtlasPoints group={group} onPointSelect={onPointSelect} />
+        </Suspense>
+      ))}
+      {userSamples.map((sample) => (
+        <Suspense key={sample.id} fallback={null}>
+          <UserSampleMarker sample={sample} onSelect={onUserSampleSelect} />
         </Suspense>
       ))}
       <BoundingBox bounds={bounds} cameraPosition={cameraPosition} />

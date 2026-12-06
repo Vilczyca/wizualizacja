@@ -349,10 +349,155 @@
   line-height: 1.5;
 }
 
+.upload-panel {
+  width: min(100%, 560px);
+}
+
+.upload-form {
+  display: grid;
+  gap: 20px;
+}
+
+.upload-field {
+  display: grid;
+  gap: 8px;
+}
+
+.upload-field-label {
+  color: var(--color-text-strong);
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.upload-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  clip-path: inset(50%);
+}
+
+.upload-file-picker {
+  display: grid;
+  min-height: 148px;
+  justify-items: center;
+  align-content: center;
+  gap: 8px;
+  padding: 20px;
+  border: 1px dashed var(--color-upload-border);
+  border-radius: 16px;
+  background: var(--color-upload-surface);
+  text-align: center;
+  cursor: pointer;
+}
+
+.upload-file-picker:hover {
+  border-color: var(--color-border-hover);
+}
+
+.upload-file-input:focus-visible + .upload-file-picker {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 3px;
+}
+
+.upload-clear-button {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-accent);
+  font: inherit;
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.upload-clear-button:hover {
+  color: var(--color-accent-strong);
+  text-decoration: underline;
+}
+
+.upload-clear-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.upload-field-help,
+.upload-error {
+  margin: 0;
+  color: var(--color-text-subtle);
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.upload-error {
+  color: #ff9a9a;
+}
+
+.upload-success {
+  margin: 0;
+  color: #8ed3a0;
+  font-size: 0.88rem;
+}
+
+.upload-text-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-control);
+  background: var(--color-control-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.9rem;
+}
+
+.upload-text-input::placeholder {
+  color: var(--color-text-subtle);
+}
+
+.upload-text-input:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+.upload-caption-input {
+  min-height: 96px;
+  resize: vertical;
+}
+
 .modal-footer {
   display: flex;
   justify-content: flex-end;
   margin-top: 24px;
+}
+
+.upload-actions {
+  justify-content: space-between;
+}
+
+.modal-secondary-button {
+  min-height: 42px;
+  padding: 0 18px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-button);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 160ms ease;
+}
+
+.modal-secondary-button:hover {
+  background: var(--color-control-hover);
+}
+
+.modal-secondary-button:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 3px;
 }
 
 .modal-close-button {
@@ -372,6 +517,17 @@
 .modal-close-button:hover {
   transform: translateY(-1px);
   background: var(--color-accent-button-hover);
+}
+
+.modal-close-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.modal-secondary-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .modal-close-button:focus-visible {
