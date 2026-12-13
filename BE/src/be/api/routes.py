@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Annotated
 from urllib.parse import quote
 
+import pyarrow as pa
 from fastapi import (
     APIRouter,
     File,
@@ -18,8 +19,9 @@ from fastapi import (
     Path as ApiPath,
 )
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import Response
 from PIL import Image, ImageOps, UnidentifiedImageError
+from pyarrow import feather
 
 from be.config import settings
 from be.domain.schemas import (
@@ -96,6 +98,18 @@ def _load_clusters_list() -> list[dict]:
     return json.loads(settings.CLUSTERS_PATH.read_text(encoding="utf-8"))
 
 
+@lru_cache(maxsize=2)
+def _load_frontend_viz_data(path: str, modified_at_ns: int) -> bytes:
+    source_path = Path(path)
+    table = feather.read_table(source_path)
+    if source_path.stat().st_mtime_ns != modified_at_ns:
+        raise RuntimeError("Plik wizualizacji zmienił się podczas odczytu.")
+    output = pa.BufferOutputStream()
+    with pa.ipc.new_file(output, table.schema) as writer:
+        writer.write_table(table)
+    return output.getvalue().to_pybytes()
+
+
 @router.get("/viz-data", summary="Pobranie lekkiej mapy punktów 3D (Apache Arrow)")
 async def get_visualization_data():
     if not settings.VIZ_DATA_PATH.exists():
@@ -103,10 +117,15 @@ async def get_visualization_data():
             status_code=404, detail="Plik wizualizacji nie został jeszcze wygenerowany."
         )
 
-    return FileResponse(
-        path=settings.VIZ_DATA_PATH,
+    path = settings.VIZ_DATA_PATH
+    content = await run_in_threadpool(
+        _load_frontend_viz_data,
+        str(path),
+        path.stat().st_mtime_ns,
+    )
+    return Response(
+        content=content,
         media_type="application/vnd.apache.arrow.file",
-        filename="viz_data.arrow",
         headers={"Cache-Control": "public, max-age=3600"},
     )
 
@@ -242,6 +261,17 @@ async def infer_new_sample(
 
     try:
         x, y, z = await run_in_threadpool(_infer_stored_preview, stored.filename)
+    except FileNotFoundError as e:
+        await run_in_threadpool(
+            storage_service.delete_files, stored.filename, stored.thumb_filename
+        )
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Brakuje pliku wymaganego do inferencji (modelu UMAP lub obrazu "
+                "roboczego). Dodawanie obrazów jest chwilowo niedostępne."
+            ),
+        ) from e
     except (RuntimeError, ValueError, OSError) as e:
         await run_in_threadpool(
             storage_service.delete_files, stored.filename, stored.thumb_filename

@@ -12,6 +12,18 @@ export type Point = {
   tile_index: number;
 };
 
+export type ClusterInfo = {
+  id: number;
+  color: string;
+  count: number;
+};
+
+export type ClusterLocation = ClusterInfo & {
+  x: number;
+  y: number;
+  z: number;
+};
+
 export type SampleDetail = {
   idx: number;
   image_url: string;
@@ -80,6 +92,12 @@ export async function loadPoints(): Promise<Point[]> {
     atlas_id: Number(atlasId.get(i)),
     tile_index: Number(tileIndex.get(i)),
   }));
+}
+
+export async function loadClusters(): Promise<ClusterInfo[]> {
+  const response = await fetch(`${API_BASE_URL}/api/clusters`);
+  if (!response.ok) throw await getApiError(response);
+  return response.json();
 }
 
 export async function loadSample(idx: number): Promise<SampleDetail> {

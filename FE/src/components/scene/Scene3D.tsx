@@ -13,9 +13,12 @@ import { PointCloud, type PointCloudStats } from "./PointCloud";
 import { ZoomControl } from "../ui/ZoomControl";
 import {
   API_BASE_URL,
+  loadClusters,
   loadUserSamples,
   loadPoints,
   loadSample,
+  type ClusterInfo,
+  type ClusterLocation,
   type Point,
   type SampleDetail,
   type UserSample,
@@ -23,6 +26,8 @@ import {
 
 const MIN_DISTANCE = 12;
 const MAX_DISTANCE = 200;
+const CLUSTER_DETAIL_ZOOM = 52;
+const CLUSTER_FOCUS_ZOOM = 72;
 const GIZMO_MARGIN = 88;
 const GIZMO_HOVER_RADIUS = 64;
 const LEGEND_LEFT = 156;
@@ -57,6 +62,8 @@ type PreviewSample = Pick<SampleDetail, "image_url" | "category" | "caption">;
 
 export function Scene3D({ uploadedSamples }: Scene3DProps) {
   const [points, setPoints] = useState<Point[] | null>(null);
+  const [clusters, setClusters] = useState<ClusterInfo[] | null>(null);
+  const [selectedClusterId, setSelectedClusterId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedSample, setSelectedSample] = useState<PreviewSample | null>(null);
   const [sampleLoading, setSampleLoading] = useState(false);
@@ -65,11 +72,24 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
   const [userSamplesError, setUserSamplesError] = useState<string | null>(null);
 
   useEffect(() => {
-    loadPoints()
-      .then(setPoints)
-      .catch((err: unknown) =>
-        setError(err instanceof Error ? err.message : "Błąd pobierania danych"),
-      );
+    let active = true;
+    Promise.all([loadPoints(), loadClusters()])
+      .then(([loadedPoints, loadedClusters]) => {
+        if (!active) return;
+        setPoints(loadedPoints);
+        setClusters(loadedClusters);
+      })
+      .catch((err: unknown) => {
+        if (active) {
+          setError(
+            err instanceof Error ? err.message : "Błąd pobierania danych",
+          );
+        }
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -99,6 +119,38 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
     uploadedSamples.forEach((sample) => samplesById.set(sample.id, sample));
     return Array.from(samplesById.values());
   }, [savedUserSamples, uploadedSamples]);
+
+  const clusterLocations = useMemo(() => {
+    if (!points || !clusters) return [];
+
+    const sums = new Map<
+      number,
+      { x: number; y: number; z: number; count: number }
+    >();
+
+    points.forEach((point) => {
+      const current = sums.get(point.cluster) ?? { x: 0, y: 0, z: 0, count: 0 };
+      current.x += point.x;
+      current.y += point.y;
+      current.z += point.z;
+      current.count++;
+      sums.set(point.cluster, current);
+    });
+
+    return clusters.flatMap((cluster) => {
+      const sum = sums.get(cluster.id);
+      if (!sum || sum.count === 0) return [];
+
+      return [
+        {
+          ...cluster,
+          x: sum.x / sum.count,
+          y: sum.y / sum.count,
+          z: sum.z / sum.count,
+        },
+      ];
+    });
+  }, [clusters, points]);
 
   const handlePointSelect = useCallback(async (idx: number) => {
     setSelectedSample(null);
@@ -143,7 +195,11 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
   const handleControlsChange = () => {
     const controls = controlsRef.current;
     if (controls) {
-      setZoom(distanceToZoom(controls.object.position.distanceTo(controls.target)));
+      const nextZoom = distanceToZoom(
+        controls.object.position.distanceTo(controls.target),
+      );
+      setZoom(nextZoom);
+      if (nextZoom < CLUSTER_DETAIL_ZOOM) setSelectedClusterId(null);
       const { x, y, z } = controls.object.position;
       setCameraPosition([x, y, z]);
     }
@@ -151,6 +207,7 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
 
   const handleZoomChange = (value: number) => {
     setZoom(value);
+    if (value < CLUSTER_DETAIL_ZOOM) setSelectedClusterId(null);
 
     const controls = controlsRef.current;
     if (!controls) return;
@@ -165,6 +222,22 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
     controls.update();
   };
 
+  const handleClusterSelect = useCallback((cluster: ClusterLocation) => {
+    const controls = controlsRef.current;
+    if (!controls) return;
+
+    setSelectedClusterId(cluster.id);
+    const direction = controls.object.position
+      .clone()
+      .sub(controls.target)
+      .normalize();
+    controls.target.set(cluster.x, cluster.y, cluster.z);
+    controls.object.position
+      .copy(controls.target)
+      .addScaledVector(direction, zoomToDistance(CLUSTER_FOCUS_ZOOM));
+    controls.update();
+  }, []);
+
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const bounds = event.currentTarget.getBoundingClientRect();
     const pointerX = event.clientX - bounds.left;
@@ -178,6 +251,10 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
     );
   };
 
+  const isClusterOverview = zoom < CLUSTER_DETAIL_ZOOM;
+  const showClusterOverview =
+    isClusterOverview || selectedClusterId === null;
+
   return (
     <div
       className="scene-layer"
@@ -186,8 +263,16 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
     >
       {error ? (
         <p>{error}</p>
+      ) : points && clusters ? (
+        <p>
+          {showClusterOverview
+            ? isClusterOverview
+              ? `Przegląd: ${clusters.length} klastrów`
+              : "Wybierz klaster, aby zobaczyć miniaturki"
+            : `Klaster ${selectedClusterId}`}
+        </p>
       ) : (
-        <p>{points ? `Pobrano ${points.length} punktów` : "Pobieranie punktów..."}</p>
+        <p>Pobieranie danych...</p>
       )}
       {userSamplesError && (
         <p className="upload-error" role="alert">
@@ -208,12 +293,16 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
           onChange={handleControlsChange}
         />
 
-        {points && (
+        {points && clusters && (
           <PointCloud
             points={points}
+            clusters={clusterLocations}
             userSamples={userSamples}
             cameraPosition={cameraPosition}
+            isClusterOverview={showClusterOverview}
+            selectedClusterId={showClusterOverview ? null : selectedClusterId}
             onStatsChange={handleStatsChange}
+            onClusterSelect={handleClusterSelect}
             onPointSelect={handlePointSelect}
             onUserSampleSelect={handleUserSampleSelect}
           />
@@ -234,8 +323,40 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
           />
         </GizmoHelper>
       </Canvas>
+      {showClusterOverview && clusterLocations.length > 0 && (
+        <aside className="cluster-overview-list" aria-label="Wybór klastra">
+          <div className="cluster-overview-list-heading">
+            <h2>{clusterLocations.length} klastrów</h2>
+            <p>Kliknij, aby przybliżyć</p>
+          </div>
+          <div className="cluster-overview-list-items">
+            {clusterLocations.map((cluster) => (
+              <button
+                className="cluster-overview-list-item"
+                key={cluster.id}
+                type="button"
+                onClick={() => handleClusterSelect(cluster)}
+              >
+                <span
+                  className="cluster-overview-list-swatch"
+                  style={{ backgroundColor: cluster.color }}
+                  aria-hidden="true"
+                />
+                <span>Klaster {cluster.id}</span>
+                <strong>{cluster.count.toLocaleString("pl-PL")}</strong>
+              </button>
+            ))}
+          </div>
+        </aside>
+      )}
       <section className="scene-hud" aria-label="Informacje o widocznym kadrze">
-        <h2 className="scene-hud-heading">Widoczny kadr</h2>
+        <h2 className="scene-hud-heading">
+          {showClusterOverview
+            ? isClusterOverview
+              ? "Przegląd klastrów"
+              : "Wybierz klaster"
+            : `Klaster ${selectedClusterId}`}
+        </h2>
         <div className="scene-hud-range scene-hud-range-x">
           <span>UMAP 1</span>
           <output>
@@ -255,8 +376,9 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
           </output>
         </div>
         <div className="scene-hud-count">
-          Widoczne: {pointStats?.visibleCount.toLocaleString("pl-PL") ?? "—"} /{" "}
-          {pointStats?.totalCount.toLocaleString("pl-PL") ?? "—"} kadrów
+          {showClusterOverview
+            ? `${clusters?.length.toLocaleString("pl-PL") ?? "—"} klastrów · ${points?.length.toLocaleString("pl-PL") ?? "—"} kadrów`
+            : `Widoczne: ${pointStats?.visibleCount.toLocaleString("pl-PL") ?? "—"} / ${pointStats?.totalCount.toLocaleString("pl-PL") ?? "—"} kadrów`}
         </div>
       </section>
       <div

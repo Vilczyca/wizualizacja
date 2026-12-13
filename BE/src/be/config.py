@@ -17,13 +17,21 @@ def _get_float(name: str, default: float) -> float:
 
 
 IS_CLOUD = "SPACE_ID" in os.environ
-DEFAULT_DATA_DIR = "/app/data" if IS_CLOUD else "./data"
-DEFAULT_HF_HOME = "/app/cache" if IS_CLOUD else "./data/huggingface_cache"
+PROJECT_DIR = Path(__file__).resolve().parents[2]
+DEFAULT_DATA_DIR = Path("/app/data") if IS_CLOUD else PROJECT_DIR / "data"
+DEFAULT_HF_HOME = (
+    Path("/app/cache") if IS_CLOUD else PROJECT_DIR / "data" / "huggingface_cache"
+)
+
+
+def _resolve_project_path(value: str | Path) -> Path:
+    path = Path(value)
+    return path if path.is_absolute() else (PROJECT_DIR / path).resolve()
 
 
 class Settings:
-    BASE_DIR = Path(os.getenv("VIZ_DATA_DIR", DEFAULT_DATA_DIR))
-    HF_HOME = os.getenv("HF_HOME", DEFAULT_HF_HOME)
+    BASE_DIR = _resolve_project_path(os.getenv("VIZ_DATA_DIR", DEFAULT_DATA_DIR))
+    HF_HOME = str(_resolve_project_path(os.getenv("HF_HOME", DEFAULT_HF_HOME)))
 
     DRY_RUN = _get_bool("DRY_RUN", default=False)
     DRY_RUN_LIMIT = _get_int("DRY_RUN_LIMIT", default=2048)
@@ -58,6 +66,9 @@ class Settings:
     METADATA_DB_PATH = BASE_DIR / ("metadata_dry_run.db" if DRY_RUN else "metadata.db")
     CLUSTERS_PATH = BASE_DIR / ("clusters_dry_run.json" if DRY_RUN else "clusters.json")
     UPLOADS_DIR = BASE_DIR / "uploads"
+    CLUSTER_ATLASES_DIR = BASE_DIR / (
+        "cluster_atlases_dry_run" if DRY_RUN else "cluster_atlases"
+    )
     USER_DB_PATH = BASE_DIR / "user_samples.db"
     PREVIEW_MAX_WIDTH = 1280
     THUMB_SIZE = (128, 128)

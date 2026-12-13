@@ -10,7 +10,6 @@ from starlette.types import Scope
 from be.api.routes import router
 from be.config import settings
 from be.infrastructure.database import init_db
-from be.services.ml_service import ml_service
 
 
 class CachedStaticFiles(StaticFiles):
@@ -26,7 +25,6 @@ async def lifespan(app: FastAPI):
 
     settings.UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     init_db()
-    ml_service.initialize()
     yield
 
 
@@ -57,6 +55,12 @@ app.mount(
     "/api/atlases",
     CachedStaticFiles(directory=settings.ATLASES_DIR, check_dir=False),
     name="atlases",
+)
+
+app.mount(
+    "/api/cluster-atlases",
+    CachedStaticFiles(directory=settings.CLUSTER_ATLASES_DIR, check_dir=False),
+    name="cluster-atlases",
 )
 
 if __name__ == "__main__":
