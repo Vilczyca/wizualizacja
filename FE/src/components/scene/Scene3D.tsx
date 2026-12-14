@@ -5,6 +5,7 @@ import {
   useState,
   useEffect,
   type ComponentRef,
+  type FormEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { Canvas } from "@react-three/fiber";
@@ -20,7 +21,6 @@ import {
   type ClusterInfo,
   type ClusterLocation,
   type Point,
-  type SampleDetail,
   type UserSample,
 } from "../../api";
 
@@ -58,18 +58,43 @@ type Scene3DProps = {
   uploadedSamples: UserSample[];
 };
 
-type PreviewSample = Pick<SampleDetail, "image_url" | "category" | "caption">;
+type PreviewDetails = {
+  image_url: string;
+  category: string;
+  caption: string;
+  x: number;
+  y: number;
+  z: number;
+  cluster?: number;
+  fallback_image_url?: string;
+};
 
 export function Scene3D({ uploadedSamples }: Scene3DProps) {
+  const controlsRef = useRef<ComponentRef<typeof OrbitControls>>(null);
   const [points, setPoints] = useState<Point[] | null>(null);
   const [clusters, setClusters] = useState<ClusterInfo[] | null>(null);
   const [selectedClusterId, setSelectedClusterId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [selectedSample, setSelectedSample] = useState<PreviewSample | null>(null);
+  const [selectedSample, setSelectedSample] = useState<PreviewDetails | null>(null);
+  const [previewUsesThumbnail, setPreviewUsesThumbnail] = useState(false);
   const [sampleLoading, setSampleLoading] = useState(false);
   const [sampleError, setSampleError] = useState<string | null>(null);
   const [savedUserSamples, setSavedUserSamples] = useState<UserSample[]>([]);
   const [userSamplesError, setUserSamplesError] = useState<string | null>(null);
+  const [zoom, setZoom] = useState(distanceToZoom(50));
+  const [cameraPosition, setCameraPosition] = useState<[number, number, number]>([
+    0, 0, 50,
+  ]);
+  const [isGizmoHovered, setIsGizmoHovered] = useState(false);
+  const [pointStats, setPointStats] = useState<PointCloudStats | null>(null);
+  const [coordinateQuery, setCoordinateQuery] = useState({ x: "", y: "", z: "" });
+  const [coordinateSearchError, setCoordinateSearchError] = useState<string | null>(
+    null,
+  );
+  const [coordinateSearchResult, setCoordinateSearchResult] = useState<string | null>(
+    null,
+  );
+  const lastFocusedUploadId = useRef<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -154,11 +179,19 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
 
   const handlePointSelect = useCallback(async (idx: number) => {
     setSelectedSample(null);
+    setPreviewUsesThumbnail(false);
     setSampleError(null);
     setSampleLoading(true);
 
     try {
-      setSelectedSample(await loadSample(idx));
+      const sample = await loadSample(idx);
+      setSelectedSample({
+        ...sample,
+        fallback_image_url:
+          sample.atlas_id >= 0 && sample.tile_index >= 0
+            ? `/api/atlas-tile/${sample.atlas_id}/${sample.tile_index}`
+            : undefined,
+      });
     } catch (err) {
       setSampleError(
         err instanceof Error ? err.message : "Nie udało się pobrać szczegółów kadru",
@@ -169,24 +202,113 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
   }, []);
 
   const handleUserSampleSelect = useCallback((sample: UserSample) => {
+    setPreviewUsesThumbnail(false);
     setSampleError(null);
     setSampleLoading(false);
     setSelectedSample(sample);
   }, []);
 
+  const focusOnPosition = useCallback(
+    (x: number, y: number, z: number, clusterId: number | null) => {
+      const controls = controlsRef.current;
+      if (!controls) return;
+
+      setSelectedClusterId(clusterId);
+      const direction = controls.object.position
+        .clone()
+        .sub(controls.target)
+        .normalize();
+      controls.target.set(x, y, z);
+      controls.object.position
+        .copy(controls.target)
+        .addScaledVector(direction, zoomToDistance(CLUSTER_FOCUS_ZOOM));
+      controls.update();
+      setZoom(CLUSTER_FOCUS_ZOOM);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!points || uploadedSamples.length === 0) return;
+    const sample = uploadedSamples[uploadedSamples.length - 1];
+    if (!sample || sample.id === lastFocusedUploadId.current) return;
+
+    lastFocusedUploadId.current = sample.id;
+    let nearestClusterId: number | null = null;
+    let nearestDistance = Infinity;
+    points.forEach((point) => {
+      const distance =
+        (point.x - sample.x) ** 2 +
+        (point.y - sample.y) ** 2 +
+        (point.z - sample.z) ** 2;
+      if (distance < nearestDistance) {
+        nearestDistance = distance;
+        nearestClusterId = point.cluster;
+      }
+    });
+    focusOnPosition(sample.x, sample.y, sample.z, nearestClusterId);
+  }, [focusOnPosition, points, uploadedSamples]);
+
+  const handleCoordinateSearch = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!points) return;
+
+    const { x, y, z } = coordinateQuery;
+    const targetX = Number(x);
+    const targetY = Number(y);
+    const targetZ = Number(z);
+    if (
+      x.trim() === "" ||
+      y.trim() === "" ||
+      z.trim() === "" ||
+      !Number.isFinite(targetX) ||
+      !Number.isFinite(targetY) ||
+      !Number.isFinite(targetZ)
+    ) {
+      setCoordinateSearchError("Wpisz poprawne wartości dla X, Y i Z.");
+      setCoordinateSearchResult(null);
+      return;
+    }
+
+    let nearestIndex = -1;
+    let nearestDistance = Infinity;
+    points.forEach((point, index) => {
+      const distance =
+        (point.x - targetX) ** 2 +
+        (point.y - targetY) ** 2 +
+        (point.z - targetZ) ** 2;
+      if (distance < nearestDistance) {
+        nearestDistance = distance;
+        nearestIndex = index;
+      }
+    });
+
+    const nearestPoint = points[nearestIndex];
+    if (!nearestPoint) {
+      setCoordinateSearchError("Nie znaleziono kadru w danych.");
+      setCoordinateSearchResult(null);
+      return;
+    }
+
+    setCoordinateSearchError(null);
+    setCoordinateSearchResult(
+      `Najbliżej: klaster ${nearestPoint.cluster}, X ${coordinateFormatter.format(nearestPoint.x)}, Y ${coordinateFormatter.format(nearestPoint.y)}, Z ${coordinateFormatter.format(nearestPoint.z)}.`,
+    );
+    focusOnPosition(
+      nearestPoint.x,
+      nearestPoint.y,
+      nearestPoint.z,
+      nearestPoint.cluster,
+    );
+    void handlePointSelect(nearestIndex);
+  };
+
   const closeSamplePreview = () => {
     setSelectedSample(null);
+    setPreviewUsesThumbnail(false);
     setSampleError(null);
     setSampleLoading(false);
   };
-
-  const controlsRef = useRef<ComponentRef<typeof OrbitControls>>(null);
-  const [zoom, setZoom] = useState(distanceToZoom(50));
-  const [cameraPosition, setCameraPosition] = useState<[number, number, number]>([
-    0, 0, 50,
-  ]);
-  const [isGizmoHovered, setIsGizmoHovered] = useState(false);
-  const [pointStats, setPointStats] = useState<PointCloudStats | null>(null);
 
   const handleStatsChange = useCallback((stats: PointCloudStats) => {
     setPointStats(stats);
@@ -261,24 +383,70 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
       onPointerMove={handlePointerMove}
       onPointerLeave={() => setIsGizmoHovered(false)}
     >
-      {error ? (
-        <p>{error}</p>
-      ) : points && clusters ? (
-        <p>
-          {showClusterOverview
-            ? isClusterOverview
-              ? `Przegląd: ${clusters.length} klastrów`
-              : "Wybierz klaster, aby zobaczyć miniaturki"
-            : `Klaster ${selectedClusterId}`}
-        </p>
-      ) : (
-        <p>Pobieranie danych...</p>
-      )}
       {userSamplesError && (
         <p className="upload-error" role="alert">
           Nie udało się pobrać wcześniej dodanych zdjęć: {userSamplesError}
         </p>
       )}
+      <form
+        className="coordinate-search-panel"
+        aria-label="Wyszukiwanie kadru po współrzędnych"
+        onSubmit={handleCoordinateSearch}
+      >
+        <p className="coordinate-search-heading">
+          Znajdź najbliższy kadr po współrzędnych UMAP
+        </p>
+        <div className="coordinate-search-fields">
+          {(["x", "y", "z"] as const).map((axis) => (
+            <label className="coordinate-search-field" key={axis}>
+              <span>{axis.toUpperCase()}</span>
+              <input
+                id={axis === "x" ? "coordinate-x" : undefined}
+                type="number"
+                step="any"
+                value={coordinateQuery[axis]}
+                disabled={!points}
+                onChange={(event) => {
+                  const value = event.currentTarget.value;
+                  setCoordinateQuery((current) => ({
+                    ...current,
+                    [axis]: value,
+                  }));
+                  setCoordinateSearchError(null);
+                  setCoordinateSearchResult(null);
+                }}
+              />
+            </label>
+          ))}
+          <button
+            className="coordinate-search-button"
+            type="submit"
+            disabled={!points}
+          >
+            Szukaj
+          </button>
+        </div>
+        {coordinateSearchError && (
+          <p className="upload-error" role="alert">
+            {coordinateSearchError}
+          </p>
+        )}
+        {coordinateSearchResult && (
+          <p className="coordinate-search-result" role="status">
+            {coordinateSearchResult}
+          </p>
+        )}
+        {error && (
+          <p className="coordinate-search-result upload-error" role="alert">
+            {error}
+          </p>
+        )}
+        {!error && !points && (
+          <p className="coordinate-search-result" role="status">
+            Pobieranie danych...
+          </p>
+        )}
+      </form>
 
       <Canvas
         camera={{ position: [0, 0, 50], fov: 60 }}
@@ -420,11 +588,32 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
                 {selectedSample.caption && (
                   <p className="modal-description">{selectedSample.caption}</p>
                 )}
+                <p className="sample-preview-coordinates">
+                  Współrzędne UMAP: X{" "}
+                  {coordinateFormatter.format(selectedSample.x)} · Y{" "}
+                  {coordinateFormatter.format(selectedSample.y)} · Z{" "}
+                  {coordinateFormatter.format(selectedSample.z)}
+                  {selectedSample.cluster !== undefined &&
+                    ` · klaster ${selectedSample.cluster}`}
+                </p>
                 <img
                   className="sample-preview-image"
-                  src={`${API_BASE_URL}${selectedSample.image_url}`}
+                  src={`${API_BASE_URL}${previewUsesThumbnail && selectedSample.fallback_image_url ? selectedSample.fallback_image_url : selectedSample.image_url}`}
                   alt={selectedSample.caption || "Podgląd kadru"}
+                  onError={() => {
+                    if (
+                      !previewUsesThumbnail &&
+                      selectedSample.fallback_image_url
+                    ) {
+                      setPreviewUsesThumbnail(true);
+                    }
+                  }}
                 />
+                {previewUsesThumbnail && (
+                  <p className="modal-description">
+                    Oryginalny plik nie jest dostępny; pokazano miniaturę z atlasu.
+                  </p>
+                )}
               </>
             )}
             <div className="modal-footer">

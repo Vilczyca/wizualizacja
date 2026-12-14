@@ -29,6 +29,12 @@ export type SampleDetail = {
   image_url: string;
   category: string;
   caption: string;
+  x: number;
+  y: number;
+  z: number;
+  cluster: number;
+  atlas_id: number;
+  tile_index: number;
 };
 
 export type UserSample = {

@@ -1,5 +1,11 @@
-import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
-import { uploadSample, type UserSample } from "../../api";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from "react";
+import { API_BASE_URL, uploadSample, type UserSample } from "../../api";
 
 interface UploadModalProps {
   isOpen: boolean;
@@ -8,16 +14,37 @@ interface UploadModalProps {
 }
 
 const MAX_IMAGE_SIZE_BYTES = 10 * 1024 * 1024;
+const coordinateFormatter = new Intl.NumberFormat("pl-PL", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
 
 export function UploadModal({ isOpen, onClose, onUploaded }: UploadModalProps) {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [caption, setCaption] = useState("");
   const [category, setCategory] = useState("");
+  const [uploadedSample, setUploadedSample] = useState<UserSample | null>(null);
+  const [isPreviewExpanded, setIsPreviewExpanded] = useState(false);
   const [fileError, setFileError] = useState("");
   const [uploadError, setUploadError] = useState("");
   const [uploadSuccess, setUploadSuccess] = useState("");
   const [isUploading, setIsUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const previewUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
+    };
+  }, []);
+
+  const updateSelectedFile = (file: File | null) => {
+    if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
+    previewUrlRef.current = file ? URL.createObjectURL(file) : null;
+    setPreviewUrl(previewUrlRef.current);
+    setSelectedFile(file);
+  };
 
   if (!isOpen) return null;
 
@@ -26,27 +53,31 @@ export function UploadModal({ isOpen, onClose, onUploaded }: UploadModalProps) {
     if (!file) return;
 
     if (!file.type.startsWith("image/")) {
-      setSelectedFile(null);
+      updateSelectedFile(null);
       setFileError("Wybierz plik graficzny.");
       event.currentTarget.value = "";
       return;
     }
 
     if (file.size > MAX_IMAGE_SIZE_BYTES) {
-      setSelectedFile(null);
+      updateSelectedFile(null);
       setFileError("Plik może mieć maksymalnie 10 MB.");
       event.currentTarget.value = "";
       return;
     }
 
-    setSelectedFile(file);
+    updateSelectedFile(file);
+    setUploadedSample(null);
+    setIsPreviewExpanded(false);
     setFileError("");
     setUploadError("");
     setUploadSuccess("");
   };
 
   const handleClearFile = () => {
-    setSelectedFile(null);
+    updateSelectedFile(null);
+    setUploadedSample(null);
+    setIsPreviewExpanded(false);
     setFileError("");
     setUploadError("");
     setUploadSuccess("");
@@ -68,11 +99,13 @@ export function UploadModal({ isOpen, onClose, onUploaded }: UploadModalProps) {
         category.trim(),
       );
       onUploaded(sample);
-      setSelectedFile(null);
+      setUploadedSample(sample);
+      updateSelectedFile(null);
       setCaption("");
       setCategory("");
+      setIsPreviewExpanded(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
-      setUploadSuccess("Zdjęcie dodano do siatki.");
+      setUploadSuccess("Zdjęcie dodano do wizualizacji.");
     } catch (error) {
       setUploadError(
         error instanceof Error ? error.message : "Nie udało się dodać zdjęcia.",
@@ -83,7 +116,9 @@ export function UploadModal({ isOpen, onClose, onUploaded }: UploadModalProps) {
   };
 
   const handleClose = () => {
-    setSelectedFile(null);
+    updateSelectedFile(null);
+    setUploadedSample(null);
+    setIsPreviewExpanded(false);
     setCaption("");
     setCategory("");
     setFileError("");
@@ -143,6 +178,54 @@ export function UploadModal({ isOpen, onClose, onUploaded }: UploadModalProps) {
                   : "Kliknij, aby wybrać plik graficzny"}
               </span>
             </label>
+            {previewUrl && (
+              <button
+                className={`upload-image-preview${isPreviewExpanded ? " upload-image-preview-expanded" : ""}`}
+                type="button"
+                aria-label={
+                  isPreviewExpanded
+                    ? "Zmniejsz podgląd wybranego zdjęcia"
+                    : "Powiększ podgląd wybranego zdjęcia"
+                }
+                aria-expanded={isPreviewExpanded}
+                onClick={() => setIsPreviewExpanded((expanded) => !expanded)}
+              >
+                <img src={previewUrl} alt="Podgląd wybranego zdjęcia" />
+                <span>{isPreviewExpanded ? "Zmniejsz" : "Kliknij, aby powiększyć"}</span>
+              </button>
+            )}
+            {uploadedSample && (
+              <div className="upload-result" role="status">
+                <button
+                  className={`upload-image-preview${isPreviewExpanded ? " upload-image-preview-expanded" : ""}`}
+                  type="button"
+                  aria-label={
+                    isPreviewExpanded
+                      ? "Zmniejsz podgląd dodanego zdjęcia"
+                      : "Powiększ podgląd dodanego zdjęcia"
+                  }
+                  aria-expanded={isPreviewExpanded}
+                  onClick={() => setIsPreviewExpanded((expanded) => !expanded)}
+                >
+                  <img
+                    src={`${API_BASE_URL}${uploadedSample.image_url}`}
+                    alt={uploadedSample.caption || "Dodane zdjęcie"}
+                  />
+                  <span>{isPreviewExpanded ? "Zmniejsz" : "Kliknij, aby powiększyć"}</span>
+                </button>
+                <p className="upload-result-coordinates">
+                  Położenie na mapie (UMAP):{" "}
+                  <span>
+                    X {coordinateFormatter.format(uploadedSample.x)} · Y{" "}
+                    {coordinateFormatter.format(uploadedSample.y)} · Z{" "}
+                    {coordinateFormatter.format(uploadedSample.z)}
+                  </span>
+                </p>
+                <p className="upload-field-help">
+                  Widok sceny został ustawiony na dodane zdjęcie.
+                </p>
+              </div>
+            )}
             {selectedFile && (
               <button
                 className="upload-clear-button"

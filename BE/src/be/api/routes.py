@@ -223,6 +223,29 @@ async def search_samples(
 
 
 @router.get(
+    "/atlas-tile/{atlas_id}/{tile_index}",
+    summary="Pobranie pojedynczej miniatury z atlasu",
+)
+async def get_atlas_tile(
+    atlas_id: Annotated[int, ApiPath(ge=0)],
+    tile_index: Annotated[
+        int,
+        ApiPath(
+            ge=0,
+            lt=settings.ATLAS_GRID_SIZE * settings.ATLAS_GRID_SIZE,
+        ),
+    ],
+):
+    """Zwraca jeden kafelek atlasu, używany gdy brakuje oryginalnego kadru."""
+    tile_bytes = await run_in_threadpool(_render_atlas_tile, atlas_id, tile_index)
+    return Response(
+        content=tile_bytes,
+        media_type="image/webp",
+        headers={"Cache-Control": "public, max-age=86400, immutable"},
+    )
+
+
+@router.get(
     "/user-samples",
     response_model=list[UserSampleResponse],
     summary="Pobranie próbek dodanych przez użytkowników",
@@ -341,6 +364,33 @@ def _render_base_preview(image_path: Path) -> bytes:
         buffer = io.BytesIO()
         rgb_img.save(buffer, format="WEBP", quality=85, method=4)
         return buffer.getvalue()
+
+
+def _render_atlas_tile(atlas_id: int, tile_index: int) -> bytes:
+    atlas_path = settings.ATLASES_DIR / f"atlas_{atlas_id:04d}.webp"
+    if not atlas_path.is_file():
+        raise HTTPException(status_code=404, detail="Nie znaleziono atlasu miniatur.")
+
+    left = (tile_index % settings.ATLAS_GRID_SIZE) * settings.ATLAS_TILE_SIZE
+    top = (tile_index // settings.ATLAS_GRID_SIZE) * settings.ATLAS_TILE_SIZE
+    try:
+        with Image.open(atlas_path) as atlas:
+            tile = atlas.crop(
+                (
+                    left,
+                    top,
+                    left + settings.ATLAS_TILE_SIZE,
+                    top + settings.ATLAS_TILE_SIZE,
+                )
+            )
+            buffer = io.BytesIO()
+            tile.save(buffer, format="WEBP", quality=90, method=4)
+            tile.close()
+            return buffer.getvalue()
+    except (UnidentifiedImageError, Image.DecompressionBombError, OSError) as e:
+        raise HTTPException(
+            status_code=500, detail="Błąd odczytu miniatury z atlasu."
+        ) from e
 
 
 @router.get("/image", summary="Pobranie podglądu kadru ze zbioru bazowego")
