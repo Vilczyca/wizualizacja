@@ -15,8 +15,7 @@ interface UploadModalProps {
 
 const MAX_IMAGE_SIZE_BYTES = 10 * 1024 * 1024;
 const coordinateFormatter = new Intl.NumberFormat("pl-PL", {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
+  maximumFractionDigits: 6,
 });
 
 export function UploadModal({ isOpen, onClose, onUploaded }: UploadModalProps) {
@@ -214,7 +213,7 @@ export function UploadModal({ isOpen, onClose, onUploaded }: UploadModalProps) {
                   <span>{isPreviewExpanded ? "Zmniejsz" : "Kliknij, aby powiększyć"}</span>
                 </button>
                 <p className="upload-result-coordinates">
-                  Położenie na mapie (UMAP):{" "}
+                  Położenie na mapie:{" "}
                   <span>
                     X {coordinateFormatter.format(uploadedSample.x)} · Y{" "}
                     {coordinateFormatter.format(uploadedSample.y)} · Z{" "}

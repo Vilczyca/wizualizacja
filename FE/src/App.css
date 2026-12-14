@@ -219,6 +219,8 @@
   top: 190px;
   left: 20px;
   z-index: 1;
+  display: flex;
+  flex-direction: column;
   width: min(360px, calc(100vw - 40px));
   max-height: min(640px, calc(100vh - 190px));
   overflow: hidden;
@@ -255,9 +257,41 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 4px;
-  max-height: min(590px, calc(100vh - 242px));
+  min-height: 0;
   overflow: auto;
   padding: 7px;
+}
+
+.user-sample-list {
+  padding: 8px;
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.user-sample-list h3 {
+  margin: 0 0 6px;
+  color: var(--color-text-strong);
+  font-size: 0.75rem;
+}
+
+.user-sample-list-items {
+  display: grid;
+  gap: 4px;
+  max-height: 100px;
+  overflow: auto;
+}
+
+.scene-meta {
+  margin-top: 8px;
+  color: var(--color-text-muted);
+  font-size: 0.7rem;
+}
+
+.scene-meta summary {
+  cursor: pointer;
+}
+
+.scene-meta p {
+  margin: 5px 0 0;
 }
 
 .cluster-overview-list-item {
@@ -439,6 +473,13 @@
   max-height: 70vh;
   margin: 0 auto;
   object-fit: contain;
+}
+
+.sample-preview-details {
+  max-height: 280px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .sample-preview-coordinates {

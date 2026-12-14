@@ -16,6 +16,9 @@ type Vector3Tuple = [number, number, number];
 interface BoundingBoxProps {
   bounds: PointCloudBounds;
   cameraPosition: Vector3Tuple;
+  sceneScale: number;
+  sceneCenter: Vector3Tuple;
+  reducerType: string;
 }
 
 interface RearEdge {
@@ -32,7 +35,7 @@ interface Tick {
   start: Vector3Tuple;
   end: Vector3Tuple;
   labelPosition: Vector3Tuple;
-  label: string;
+  value: number;
 }
 
 const AXIS_COLORS: Record<Axis, string> = {
@@ -143,7 +146,13 @@ function createBoxEdgePositions(bounds: PointCloudBounds) {
   return new Float32Array(positions);
 }
 
-export function BoundingBox({ bounds, cameraPosition }: BoundingBoxProps) {
+export function BoundingBox({
+  bounds,
+  cameraPosition,
+  sceneScale,
+  sceneCenter,
+  reducerType,
+}: BoundingBoxProps) {
   const centerX = (bounds.minX + bounds.maxX) / 2;
   const centerY = (bounds.minY + bounds.maxY) / 2;
   const centerZ = (bounds.minZ + bounds.maxZ) / 2;
@@ -191,7 +200,7 @@ export function BoundingBox({ bounds, cameraPosition }: BoundingBoxProps) {
             start: position,
             end,
             labelPosition,
-            label: formatTickValue(value),
+            value,
           };
         }),
       );
@@ -258,7 +267,10 @@ export function BoundingBox({ bounds, cameraPosition }: BoundingBoxProps) {
             outlineColor="#101522"
             depthOffset={0}
           >
-            {tick.label}
+            {formatTickValue(
+              tick.value / sceneScale +
+                sceneCenter[tick.axis === "x" ? 0 : tick.axis === "y" ? 1 : 2],
+            )}
           </Text>
         </Billboard>
       ))}
@@ -272,7 +284,7 @@ export function BoundingBox({ bounds, cameraPosition }: BoundingBoxProps) {
             outlineColor="#101522"
             depthOffset={0}
           >
-            {`UMAP ${axis === "x" ? "1" : axis === "y" ? "2" : "3"}`}
+            {`${reducerType.toUpperCase()} ${axis === "x" ? "1" : axis === "y" ? "2" : "3"}`}
           </Text>
         </Billboard>
       ))}

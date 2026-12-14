@@ -1,4 +1,11 @@
-import { tableFromIPC } from "apache-arrow";
+import {
+  CompressionType,
+  compressionRegistry,
+  tableFromIPC,
+} from "apache-arrow";
+import { decompress as decompressLz4 } from "lz4js";
+
+compressionRegistry.set(CompressionType.LZ4_FRAME, { decode: decompressLz4 });
 
 export const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000";
@@ -24,8 +31,23 @@ export type ClusterLocation = ClusterInfo & {
   z: number;
 };
 
+export type DatasetMeta = {
+  total_points: number;
+  atlas_grid_size: number;
+  atlas_tile_size: number;
+  atlas_count: number;
+  clusters_count: number;
+  bounds: { min: number[]; max: number[] };
+  reducer_type: string;
+  pca_explained_variance: number[] | null;
+  silhouette_3d: number | null;
+};
+
 export type SampleDetail = {
   idx: number;
+  sample_idx: string;
+  image_path: string;
+  video_id: string;
   image_url: string;
   category: string;
   caption: string;
@@ -102,6 +124,12 @@ export async function loadPoints(): Promise<Point[]> {
 
 export async function loadClusters(): Promise<ClusterInfo[]> {
   const response = await fetch(`${API_BASE_URL}/api/clusters`);
+  if (!response.ok) throw await getApiError(response);
+  return response.json();
+}
+
+export async function loadMeta(): Promise<DatasetMeta> {
+  const response = await fetch(`${API_BASE_URL}/api/meta`);
   if (!response.ok) throw await getApiError(response);
   return response.json();
 }

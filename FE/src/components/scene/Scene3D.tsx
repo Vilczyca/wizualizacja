@@ -15,11 +15,13 @@ import { ZoomControl } from "../ui/ZoomControl";
 import {
   API_BASE_URL,
   loadClusters,
+  loadMeta,
   loadUserSamples,
   loadPoints,
   loadSample,
   type ClusterInfo,
   type ClusterLocation,
+  type DatasetMeta,
   type Point,
   type UserSample,
 } from "../../api";
@@ -34,8 +36,7 @@ const GIZMO_HOVER_RADIUS = 64;
 const LEGEND_LEFT = 156;
 const LEGEND_WIDTH = 120;
 const coordinateFormatter = new Intl.NumberFormat("pl-PL", {
-  minimumFractionDigits: 1,
-  maximumFractionDigits: 1,
+  maximumFractionDigits: 6,
 });
 
 
@@ -55,6 +56,25 @@ function zoomToDistance(zoom: number) {
   return MAX_DISTANCE * (MIN_DISTANCE / MAX_DISTANCE) ** (zoom / 100);
 }
 
+function formatCaption(caption: string): { summary: string; details?: string } {
+  let value: unknown = caption;
+  for (let i = 0; i < 2 && typeof value === "string"; i++) {
+    try {
+      value = JSON.parse(value) as unknown;
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      break;
+    }
+  }
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    const description = "description" in value && typeof value.description === "string"
+      ? value.description
+      : "";
+    return { summary: description, details: JSON.stringify(value, null, 2) };
+  }
+  return { summary: caption };
+}
+
 type Scene3DProps = {
   uploadedSamples: UserSample[];
 };
@@ -68,17 +88,27 @@ type PreviewDetails = {
   z: number;
   cluster?: number;
   fallback_image_url?: string;
+  idx?: number;
+  sample_idx?: string;
+  image_path?: string;
+  video_id?: string;
+  atlas_id?: number;
+  tile_index?: number;
+  id?: string;
+  created_at?: string;
 };
 
 export function Scene3D({ uploadedSamples }: Scene3DProps) {
   const controlsRef = useRef<ComponentRef<typeof OrbitControls>>(null);
   const [points, setPoints] = useState<Point[] | null>(null);
   const [clusters, setClusters] = useState<ClusterInfo[] | null>(null);
+  const [meta, setMeta] = useState<DatasetMeta | null>(null);
   const [selectedClusterId, setSelectedClusterId] = useState<number | null>(null);
   const [focusedPointIndex, setFocusedPointIndex] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedSample, setSelectedSample] = useState<PreviewDetails | null>(null);
   const [previewUsesThumbnail, setPreviewUsesThumbnail] = useState(false);
+  const [previewImageError, setPreviewImageError] = useState(false);
   const [sampleLoading, setSampleLoading] = useState(false);
   const [sampleError, setSampleError] = useState<string | null>(null);
   const [savedUserSamples, setSavedUserSamples] = useState<UserSample[]>([]);
@@ -100,11 +130,23 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
 
   useEffect(() => {
     let active = true;
-    Promise.all([loadPoints(), loadClusters()])
-      .then(([loadedPoints, loadedClusters]) => {
+    Promise.all([loadPoints(), loadClusters(), loadMeta()])
+      .then(([loadedPoints, loadedClusters, loadedMeta]) => {
         if (!active) return;
+        const { min, max } = loadedMeta.bounds;
+        if (
+          min.length !== 3 ||
+          max.length !== 3 ||
+          min.some((value, i) => !Number.isFinite(value) || !Number.isFinite(max[i]) || value > max[i]) ||
+          Math.max(...max.map((value, i) => value - min[i])) <= 0 ||
+          loadedMeta.atlas_grid_size <= 0 ||
+          loadedMeta.atlas_tile_size <= 0
+        ) {
+          throw new Error("Nieprawidłowe metadane zakresu lub atlasów z API.");
+        }
         setPoints(loadedPoints);
         setClusters(loadedClusters);
+        setMeta(loadedMeta);
       })
       .catch((err: unknown) => {
         if (active) {
@@ -118,6 +160,19 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
       active = false;
     };
   }, []);
+
+  const sceneTransform = useMemo(() => {
+    if (!meta) return null;
+    const { min, max } = meta.bounds;
+    return {
+      center: [
+        (min[0] + max[0]) / 2,
+        (min[1] + max[1]) / 2,
+        (min[2] + max[2]) / 2,
+      ] as [number, number, number],
+      scale: 20 / Math.max(...max.map((value, i) => value - min[i])),
+    };
+  }, [meta]);
 
   useEffect(() => {
     let active = true;
@@ -182,18 +237,13 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
   const handlePointSelect = useCallback(async (idx: number) => {
     setSelectedSample(null);
     setPreviewUsesThumbnail(false);
+    setPreviewImageError(false);
     setSampleError(null);
     setSampleLoading(true);
 
     try {
       const sample = await loadSample(idx);
-      setSelectedSample({
-        ...sample,
-        fallback_image_url:
-          sample.atlas_id >= 0 && sample.tile_index >= 0
-            ? `/api/atlas-tile/${sample.atlas_id}/${sample.tile_index}`
-            : undefined,
-      });
+      setSelectedSample(sample);
     } catch (err) {
       setSampleError(
         err instanceof Error ? err.message : "Nie udało się pobrać szczegółów kadru",
@@ -205,9 +255,10 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
 
   const handleUserSampleSelect = useCallback((sample: UserSample) => {
     setPreviewUsesThumbnail(false);
+    setPreviewImageError(false);
     setSampleError(null);
     setSampleLoading(false);
-    setSelectedSample(sample);
+    setSelectedSample({ ...sample, fallback_image_url: sample.thumb_url });
   }, []);
 
   const focusOnPosition = useCallback(
@@ -219,21 +270,25 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
       focusZoom = CLUSTER_FOCUS_ZOOM,
     ) => {
       const controls = controlsRef.current;
-      if (!controls) return;
+      if (!controls || !sceneTransform) return;
 
       setSelectedClusterId(clusterId);
       const direction = controls.object.position
         .clone()
         .sub(controls.target)
         .normalize();
-      controls.target.set(x, y, z);
+      controls.target.set(
+        (x - sceneTransform.center[0]) * sceneTransform.scale,
+        (y - sceneTransform.center[1]) * sceneTransform.scale,
+        (z - sceneTransform.center[2]) * sceneTransform.scale,
+      );
       controls.object.position
         .copy(controls.target)
         .addScaledVector(direction, zoomToDistance(focusZoom));
       controls.update();
       setZoom(focusZoom);
     },
-    [],
+    [sceneTransform],
   );
 
   useEffect(() => {
@@ -315,6 +370,7 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
   const closeSamplePreview = () => {
     setSelectedSample(null);
     setPreviewUsesThumbnail(false);
+    setPreviewImageError(false);
     setSampleError(null);
     setSampleLoading(false);
   };
@@ -360,21 +416,9 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
   };
 
   const handleClusterSelect = useCallback((cluster: ClusterLocation) => {
-    const controls = controlsRef.current;
-    if (!controls) return;
-
-    setSelectedClusterId(cluster.id);
     setFocusedPointIndex(null);
-    const direction = controls.object.position
-      .clone()
-      .sub(controls.target)
-      .normalize();
-    controls.target.set(cluster.x, cluster.y, cluster.z);
-    controls.object.position
-      .copy(controls.target)
-      .addScaledVector(direction, zoomToDistance(CLUSTER_FOCUS_ZOOM));
-    controls.update();
-  }, []);
+    focusOnPosition(cluster.x, cluster.y, cluster.z, cluster.id);
+  }, [focusOnPosition]);
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -392,6 +436,7 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
   const isClusterOverview = zoom < CLUSTER_DETAIL_ZOOM;
   const showClusterOverview =
     isClusterOverview || selectedClusterId === null;
+  const formattedCaption = selectedSample ? formatCaption(selectedSample.caption) : null;
 
   return (
     <div
@@ -410,7 +455,7 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
         onSubmit={handleCoordinateSearch}
       >
         <p className="coordinate-search-heading">
-          Znajdź najbliższy kadr po współrzędnych UMAP
+          Znajdź najbliższy kadr po współrzędnych {meta?.reducer_type.toUpperCase() ?? ""}
         </p>
         <div className="coordinate-search-fields">
           {(["x", "y", "z"] as const).map((axis) => (
@@ -477,11 +522,14 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
           onChange={handleControlsChange}
         />
 
-        {points && clusters && (
+        {points && clusters && meta && sceneTransform && (
           <PointCloud
             points={points}
             clusters={clusterLocations}
             userSamples={userSamples}
+            meta={meta}
+            sceneScale={sceneTransform.scale}
+            sceneCenter={sceneTransform.center}
             cameraPosition={cameraPosition}
             isClusterOverview={showClusterOverview}
             selectedClusterId={showClusterOverview ? null : selectedClusterId}
@@ -520,7 +568,10 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
                 className="cluster-overview-list-item"
                 key={cluster.id}
                 type="button"
-                onClick={() => handleClusterSelect(cluster)}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  handleClusterSelect(cluster);
+                }}
               >
                 <span
                   className="cluster-overview-list-swatch"
@@ -532,6 +583,27 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
               </button>
             ))}
           </div>
+          {userSamples.length > 0 && (
+            <div className="user-sample-list">
+              <h3>Dodane zdjęcia ({userSamples.length})</h3>
+              <div className="user-sample-list-items">
+                {userSamples.map((sample, index) => (
+                  <button
+                    className="cluster-overview-list-item"
+                    key={sample.id}
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setFocusedPointIndex(null);
+                      focusOnPosition(sample.x, sample.y, sample.z, null, COORDINATE_SEARCH_ZOOM);
+                    }}
+                  >
+                    {sample.category || `Zdjęcie ${index + 1}`} · pokaż na mapie
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </aside>
       )}
       <section className="scene-hud" aria-label="Informacje o widocznym kadrze">
@@ -543,19 +615,19 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
             : `Klaster ${selectedClusterId}`}
         </h2>
         <div className="scene-hud-range scene-hud-range-x">
-          <span>UMAP 1</span>
+          <span>{meta?.reducer_type.toUpperCase() ?? "Oś"} 1</span>
           <output>
             {formatRange(pointStats?.visibleBounds?.minX, pointStats?.visibleBounds?.maxX)}
           </output>
         </div>
         <div className="scene-hud-range scene-hud-range-y">
-          <span>UMAP 2</span>
+          <span>{meta?.reducer_type.toUpperCase() ?? "Oś"} 2</span>
           <output>
             {formatRange(pointStats?.visibleBounds?.minY, pointStats?.visibleBounds?.maxY)}
           </output>
         </div>
         <div className="scene-hud-range scene-hud-range-z">
-          <span>UMAP 3</span>
+          <span>{meta?.reducer_type.toUpperCase() ?? "Oś"} 3</span>
           <output>
             {formatRange(pointStats?.visibleBounds?.minZ, pointStats?.visibleBounds?.maxZ)}
           </output>
@@ -565,6 +637,19 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
             ? `${clusters?.length.toLocaleString("pl-PL") ?? "—"} klastrów · ${points?.length.toLocaleString("pl-PL") ?? "—"} kadrów`
             : `Widoczne: ${pointStats?.visibleCount.toLocaleString("pl-PL") ?? "—"} / ${pointStats?.totalCount.toLocaleString("pl-PL") ?? "—"} kadrów`}
         </div>
+        {meta && (
+          <details className="scene-meta">
+            <summary>Informacje o danych</summary>
+            <p>Redukcja: {meta.reducer_type.toUpperCase()}</p>
+            <p>Atlasy: {meta.atlas_count} · siatka {meta.atlas_grid_size} × {meta.atlas_grid_size} · kafelek {meta.atlas_tile_size} px</p>
+            {meta.pca_explained_variance && (
+              <p>Wariancja PCA: {meta.pca_explained_variance.map((value) => `${(value * 100).toFixed(2)}%`).join(" · ")}</p>
+            )}
+            {meta.silhouette_3d != null && (
+              <p>Silhouette 3D: {coordinateFormatter.format(meta.silhouette_3d)}</p>
+            )}
+          </details>
+        )}
       </section>
       <div
         className={`orientation-legend${isGizmoHovered ? " orientation-legend-visible" : ""}`}
@@ -572,13 +657,13 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
         aria-hidden={!isGizmoHovered}
       >
         <span className="orientation-legend-item orientation-legend-item-x">
-          UMAP 1
+          {meta?.reducer_type.toUpperCase() ?? "Oś"} 1
         </span>
         <span className="orientation-legend-item orientation-legend-item-y">
-          UMAP 2
+          {meta?.reducer_type.toUpperCase() ?? "Oś"} 2
         </span>
         <span className="orientation-legend-item orientation-legend-item-z">
-          UMAP 3
+          {meta?.reducer_type.toUpperCase() ?? "Oś"} 3
         </span>
       </div>
       <ZoomControl value={zoom} onChange={handleZoomChange} />
@@ -602,18 +687,29 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
             {sampleError && <p className="modal-description">{sampleError}</p>}
             {selectedSample && (
               <>
-                {selectedSample.caption && (
-                  <p className="modal-description">{selectedSample.caption}</p>
-                )}
                 <p className="sample-preview-coordinates">
-                  Współrzędne UMAP: X{" "}
+                  Współrzędne {meta?.reducer_type.toUpperCase()}: X{" "}
                   {coordinateFormatter.format(selectedSample.x)} · Y{" "}
                   {coordinateFormatter.format(selectedSample.y)} · Z{" "}
                   {coordinateFormatter.format(selectedSample.z)}
                   {selectedSample.cluster !== undefined &&
                     ` · klaster ${selectedSample.cluster}`}
                 </p>
-                <img
+                {selectedSample.idx !== undefined && (
+                  <p className="sample-preview-coordinates">
+                    Indeks: {selectedSample.idx} · ID próbki: {selectedSample.sample_idx}
+                    {selectedSample.video_id && ` · ID wideo: ${selectedSample.video_id}`}
+                    {selectedSample.image_path && ` · Plik: ${selectedSample.image_path}`}
+                    {selectedSample.atlas_id !== undefined &&
+                      ` · Atlas: ${selectedSample.atlas_id} · Kafelek: ${selectedSample.tile_index}`}
+                  </p>
+                )}
+                {selectedSample.id && (
+                  <p className="sample-preview-coordinates">
+                    ID: {selectedSample.id} · Dodano: {selectedSample.created_at}
+                  </p>
+                )}
+                {!previewImageError && <img
                   className="sample-preview-image"
                   src={`${API_BASE_URL}${previewUsesThumbnail && selectedSample.fallback_image_url ? selectedSample.fallback_image_url : selectedSample.image_url}`}
                   alt={selectedSample.caption || "Podgląd kadru"}
@@ -623,13 +719,29 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
                       selectedSample.fallback_image_url
                     ) {
                       setPreviewUsesThumbnail(true);
+                    } else {
+                      setPreviewImageError(true);
                     }
                   }}
-                />
-                {previewUsesThumbnail && (
-                  <p className="modal-description">
-                    Oryginalny plik nie jest dostępny; pokazano miniaturę z atlasu.
+                />}
+                {previewImageError && (
+                  <p className="upload-error" role="alert">
+                    Nie udało się załadować obrazu.
                   </p>
+                )}
+                {previewUsesThumbnail && !previewImageError && (
+                  <p className="modal-description">
+                    Oryginalny plik nie jest dostępny; pokazano miniaturę zdjęcia.
+                  </p>
+                )}
+                {formattedCaption?.summary && (
+                  <p className="modal-description">{formattedCaption.summary}</p>
+                )}
+                {formattedCaption?.details && (
+                  <details>
+                    <summary>Pełny opis kadru</summary>
+                    <pre className="sample-preview-details">{formattedCaption.details}</pre>
+                  </details>
                 )}
               </>
             )}

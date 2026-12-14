@@ -1,31 +1,30 @@
 import { Suspense, useEffect, useMemo, useRef } from "react";
-import { useFrame, useLoader } from "@react-three/fiber";
+import { useFrame, useLoader, useThree } from "@react-three/fiber";
 import {
   Box3,
   BufferAttribute,
   BufferGeometry,
   LinearFilter,
   Matrix4,
+  Points,
   ShaderMaterial,
   SRGBColorSpace,
   SpriteMaterial,
   TextureLoader,
+  Vector3,
 } from "three";
 import { BoundingBox, type PointCloudBounds } from "./BoundingBox";
 import {
   API_BASE_URL,
   type ClusterLocation,
+  type DatasetMeta,
   type Point,
   type UserSample,
 } from "../../api";
 
 const STATS_UPDATE_INTERVAL = 0.1;
-const ATLAS_GRID_SIZE = 32;
-const ATLAS_TILE_SIZE = 16;
-
 interface AtlasPointGroup {
-  clusterId: number;
-  pageIndex: number;
+  atlasId: number;
   positions: Float32Array;
   tileIndices: Float32Array;
   focusScales: Float32Array;
@@ -78,6 +77,9 @@ interface PointCloudProps {
   points: Point[];
   clusters: ClusterLocation[];
   userSamples: UserSample[];
+  meta: DatasetMeta;
+  sceneScale: number;
+  sceneCenter: [number, number, number];
   cameraPosition: [number, number, number];
   isClusterOverview: boolean;
   selectedClusterId: number | null;
@@ -143,14 +145,17 @@ function getVisiblePointStats(
 
 function AtlasPoints({
   group,
+  meta,
   onPointSelect,
 }: {
   group: AtlasPointGroup;
+  meta: DatasetMeta;
   onPointSelect: (idx: number) => void;
 }) {
+  const { width, height } = useThree((state) => state.size);
   const sourceTexture = useLoader(
     TextureLoader,
-    `${API_BASE_URL}/api/cluster-atlases/cluster_${group.clusterId}_atlas_${group.pageIndex}.webp`,
+    `${API_BASE_URL}/api/atlases/atlas_${String(group.atlasId).padStart(4, "0")}.webp`,
   );
 
   const texture = useMemo(() => {
@@ -177,27 +182,45 @@ function AtlasPoints({
       new ShaderMaterial({
         uniforms: {
           atlas: { value: texture },
-          atlasGridSize: { value: ATLAS_GRID_SIZE },
-          atlasTileSize: { value: ATLAS_TILE_SIZE },
+          atlasGridSize: { value: meta.atlas_grid_size },
+          atlasTileSize: { value: meta.atlas_tile_size },
           pointSize: { value: 0.5 },
         },
         vertexShader,
         fragmentShader,
       }),
-    [texture],
+    [meta.atlas_grid_size, meta.atlas_tile_size, texture],
   );
 
   return (
     <points
       geometry={geometry}
       material={material}
+      userData={{ pointIndices: group.pointIndices }}
       onClick={(event) => {
         event.stopPropagation();
-        const groupIndex = event.index;
-        if (groupIndex !== undefined) {
-          const pointIndex = group.pointIndices[groupIndex];
-          if (pointIndex !== undefined) onPointSelect(pointIndex);
+        const projected = new Vector3();
+        let closestDistance = Infinity;
+        let closestIndex: number | undefined;
+
+        for (const intersection of event.intersections) {
+          if (!(intersection.object instanceof Points) || intersection.index === undefined) continue;
+          const pointIndices: number[] | undefined = intersection.object.userData.pointIndices;
+          const pointIndex = pointIndices?.[intersection.index];
+          if (pointIndex === undefined) continue;
+          const position = intersection.object.geometry.getAttribute("position");
+          projected.fromBufferAttribute(position, intersection.index)
+            .applyMatrix4(intersection.object.matrixWorld)
+            .project(event.camera);
+          const dx = (projected.x - event.pointer.x) * width;
+          const dy = (projected.y - event.pointer.y) * height;
+          const distance = dx * dx + dy * dy;
+          if (distance < closestDistance) {
+            closestDistance = distance;
+            closestIndex = pointIndex;
+          }
         }
+        if (closestIndex !== undefined) onPointSelect(closestIndex);
       }}
     />
   );
@@ -205,14 +228,22 @@ function AtlasPoints({
 
 function ClusterMarker({
   cluster,
+  sceneScale,
+  sceneCenter,
   onSelect,
 }: {
   cluster: ClusterLocation;
+  sceneScale: number;
+  sceneCenter: [number, number, number];
   onSelect: (cluster: ClusterLocation) => void;
 }) {
   return (
     <mesh
-      position={[cluster.x, cluster.y, cluster.z]}
+      position={[
+        (cluster.x - sceneCenter[0]) * sceneScale,
+        (cluster.y - sceneCenter[1]) * sceneScale,
+        (cluster.z - sceneCenter[2]) * sceneScale,
+      ]}
       onClick={(event) => {
         event.stopPropagation();
         onSelect(cluster);
@@ -226,9 +257,13 @@ function ClusterMarker({
 
 function UserSampleMarker({
   sample,
+  sceneScale,
+  sceneCenter,
   onSelect,
 }: {
   sample: UserSample;
+  sceneScale: number;
+  sceneCenter: [number, number, number];
   onSelect: (sample: UserSample) => void;
 }) {
   const sourceTexture = useLoader(
@@ -257,7 +292,11 @@ function UserSampleMarker({
 
   return (
     <sprite
-      position={[sample.x, sample.y, sample.z]}
+      position={[
+        (sample.x - sceneCenter[0]) * sceneScale,
+        (sample.y - sceneCenter[1]) * sceneScale,
+        (sample.z - sceneCenter[2]) * sceneScale,
+      ]}
       scale={[0.7, 0.7, 1]}
       material={material}
       onClick={(event) => {
@@ -272,6 +311,9 @@ export function PointCloud({
   points,
   clusters,
   userSamples,
+  meta,
+  sceneScale,
+  sceneCenter,
   cameraPosition,
   isClusterOverview,
   selectedClusterId,
@@ -291,35 +333,32 @@ export function PointCloud({
     const displayPointCount = isClusterOverview
       ? clusters.length
       : selectedPointIndices.length;
-    const positions = new Float32Array((displayPointCount + userSamples.length) * 3);
+    const positions = new Float32Array(displayPointCount * 3);
     const groups = new Map<
       string,
       {
-        clusterId: number;
-        pageIndex: number;
+        atlasId: number;
         positions: number[];
         tileIndices: number[];
         focusScales: number[];
         pointIndices: number[];
       }
     >();
-    const clusterTileCounts = new Map<number, number>();
-
     for (let displayIndex = 0; displayIndex < displayPointCount; displayIndex++) {
       if (isClusterOverview) {
         const cluster = clusters[displayIndex];
-        positions[displayIndex * 3] = cluster.x;
-        positions[displayIndex * 3 + 1] = cluster.y;
-        positions[displayIndex * 3 + 2] = cluster.z;
+        positions[displayIndex * 3] = (cluster.x - sceneCenter[0]) * sceneScale;
+        positions[displayIndex * 3 + 1] = (cluster.y - sceneCenter[1]) * sceneScale;
+        positions[displayIndex * 3 + 2] = (cluster.z - sceneCenter[2]) * sceneScale;
         continue;
       }
 
       const pointIndex = selectedPointIndices[displayIndex];
       if (pointIndex === undefined) continue;
       const point = points[pointIndex];
-      positions[displayIndex * 3] = point.x;
-      positions[displayIndex * 3 + 1] = point.y;
-      positions[displayIndex * 3 + 2] = point.z;
+      positions[displayIndex * 3] = (point.x - sceneCenter[0]) * sceneScale;
+      positions[displayIndex * 3 + 1] = (point.y - sceneCenter[1]) * sceneScale;
+      positions[displayIndex * 3 + 2] = (point.z - sceneCenter[2]) * sceneScale;
 
       if (
         isClusterOverview ||
@@ -329,16 +368,11 @@ export function PointCloud({
         continue;
       }
 
-      const clusterTileIndex = clusterTileCounts.get(point.cluster) ?? 0;
-      clusterTileCounts.set(point.cluster, clusterTileIndex + 1);
-      const pageIndex = Math.floor(clusterTileIndex / (ATLAS_GRID_SIZE * ATLAS_GRID_SIZE));
-      const tileIndex = clusterTileIndex % (ATLAS_GRID_SIZE * ATLAS_GRID_SIZE);
-      const groupKey = `${point.cluster}:${pageIndex}`;
+      const groupKey = String(point.atlas_id);
       let group = groups.get(groupKey);
       if (!group) {
         group = {
-          clusterId: point.cluster,
-          pageIndex,
+          atlasId: point.atlas_id,
           positions: [],
           tileIndices: [],
           focusScales: [],
@@ -347,18 +381,15 @@ export function PointCloud({
         groups.set(groupKey, group);
       }
 
-      group.positions.push(point.x, point.y, point.z);
-      group.tileIndices.push(tileIndex);
+      group.positions.push(
+        positions[displayIndex * 3],
+        positions[displayIndex * 3 + 1],
+        positions[displayIndex * 3 + 2],
+      );
+      group.tileIndices.push(point.tile_index);
       group.focusScales.push(pointIndex === focusedPointIndex ? 1 : 0);
       group.pointIndices.push(pointIndex);
     }
-
-    userSamples.forEach((sample, index) => {
-      const positionIndex = (displayPointCount + index) * 3;
-      positions[positionIndex] = sample.x;
-      positions[positionIndex + 1] = sample.y;
-      positions[positionIndex + 2] = sample.z;
-    });
 
     const box = new Box3().setFromBufferAttribute(new BufferAttribute(positions, 3));
 
@@ -373,8 +404,7 @@ export function PointCloud({
         maxZ: box.max.z,
       } satisfies PointCloudBounds,
       atlasGroups: Array.from(groups.values(), (group) => ({
-        clusterId: group.clusterId,
-        pageIndex: group.pageIndex,
+        atlasId: group.atlasId,
         positions: new Float32Array(group.positions),
         tileIndices: new Float32Array(group.tileIndices),
         focusScales: new Float32Array(group.focusScales),
@@ -386,8 +416,9 @@ export function PointCloud({
     focusedPointIndex,
     isClusterOverview,
     points,
+    sceneCenter,
+    sceneScale,
     selectedClusterId,
-    userSamples,
   ]);
 
   const viewProjection = useMemo(() => new Matrix4(), []);
@@ -415,7 +446,18 @@ export function PointCloud({
 
     lastViewProjection.current.copy(viewProjection);
     hasScanned.current = true;
-    onStatsChange(getVisiblePointStats(positions, viewProjection));
+    const stats = getVisiblePointStats(positions, viewProjection);
+    if (stats.visibleBounds) {
+      stats.visibleBounds = {
+        minX: stats.visibleBounds.minX / sceneScale + sceneCenter[0],
+        maxX: stats.visibleBounds.maxX / sceneScale + sceneCenter[0],
+        minY: stats.visibleBounds.minY / sceneScale + sceneCenter[1],
+        maxY: stats.visibleBounds.maxY / sceneScale + sceneCenter[1],
+        minZ: stats.visibleBounds.minZ / sceneScale + sceneCenter[2],
+        maxZ: stats.visibleBounds.maxZ / sceneScale + sceneCenter[2],
+      };
+    }
+    onStatsChange(stats);
   });
 
   return (
@@ -425,20 +467,24 @@ export function PointCloud({
             <ClusterMarker
               key={cluster.id}
               cluster={cluster}
+              sceneScale={sceneScale}
+              sceneCenter={sceneCenter}
               onSelect={onClusterSelect}
             />
           ))
         : atlasGroups.map((group) => (
-            <Suspense key={`${group.clusterId}:${group.pageIndex}`} fallback={null}>
-              <AtlasPoints group={group} onPointSelect={onPointSelect} />
+            <Suspense key={group.atlasId} fallback={null}>
+              <AtlasPoints group={group} meta={meta} onPointSelect={onPointSelect} />
             </Suspense>
           ))}
       {userSamples.map((sample) => (
         <Suspense key={sample.id} fallback={null}>
-          <UserSampleMarker sample={sample} onSelect={onUserSampleSelect} />
+          <UserSampleMarker sample={sample} sceneScale={sceneScale} sceneCenter={sceneCenter} onSelect={onUserSampleSelect} />
         </Suspense>
       ))}
-      <BoundingBox bounds={bounds} cameraPosition={cameraPosition} />
+      {positions.length > 0 && (
+        <BoundingBox bounds={bounds} cameraPosition={cameraPosition} sceneScale={sceneScale} sceneCenter={sceneCenter} reducerType={meta.reducer_type} />
+      )}
     </group>
   );
 }
