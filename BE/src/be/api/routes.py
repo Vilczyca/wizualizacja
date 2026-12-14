@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Annotated
 from urllib.parse import quote
 
-import pyarrow as pa
 from fastapi import (
     APIRouter,
     File,
@@ -19,9 +18,8 @@ from fastapi import (
     Path as ApiPath,
 )
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from PIL import Image, ImageOps, UnidentifiedImageError
-from pyarrow import feather
 
 from be.config import settings
 from be.domain.schemas import (
@@ -98,18 +96,6 @@ def _load_clusters_list() -> list[dict]:
     return json.loads(settings.CLUSTERS_PATH.read_text(encoding="utf-8"))
 
 
-@lru_cache(maxsize=2)
-def _load_frontend_viz_data(path: str, modified_at_ns: int) -> bytes:
-    source_path = Path(path)
-    table = feather.read_table(source_path)
-    if source_path.stat().st_mtime_ns != modified_at_ns:
-        raise RuntimeError("Plik wizualizacji zmienił się podczas odczytu.")
-    output = pa.BufferOutputStream()
-    with pa.ipc.new_file(output, table.schema) as writer:
-        writer.write_table(table)
-    return output.getvalue().to_pybytes()
-
-
 @router.get("/viz-data", summary="Pobranie lekkiej mapy punktów 3D (Apache Arrow)")
 async def get_visualization_data():
     if not settings.VIZ_DATA_PATH.exists():
@@ -117,15 +103,10 @@ async def get_visualization_data():
             status_code=404, detail="Plik wizualizacji nie został jeszcze wygenerowany."
         )
 
-    path = settings.VIZ_DATA_PATH
-    content = await run_in_threadpool(
-        _load_frontend_viz_data,
-        str(path),
-        path.stat().st_mtime_ns,
-    )
-    return Response(
-        content=content,
+    return FileResponse(
+        path=settings.VIZ_DATA_PATH,
         media_type="application/vnd.apache.arrow.file",
+        filename="viz_data.arrow",
         headers={"Cache-Control": "public, max-age=3600"},
     )
 
@@ -223,29 +204,6 @@ async def search_samples(
 
 
 @router.get(
-    "/atlas-tile/{atlas_id}/{tile_index}",
-    summary="Pobranie pojedynczej miniatury z atlasu",
-)
-async def get_atlas_tile(
-    atlas_id: Annotated[int, ApiPath(ge=0)],
-    tile_index: Annotated[
-        int,
-        ApiPath(
-            ge=0,
-            lt=settings.ATLAS_GRID_SIZE * settings.ATLAS_GRID_SIZE,
-        ),
-    ],
-):
-    """Zwraca jeden kafelek atlasu, używany gdy brakuje oryginalnego kadru."""
-    tile_bytes = await run_in_threadpool(_render_atlas_tile, atlas_id, tile_index)
-    return Response(
-        content=tile_bytes,
-        media_type="image/webp",
-        headers={"Cache-Control": "public, max-age=86400, immutable"},
-    )
-
-
-@router.get(
     "/user-samples",
     response_model=list[UserSampleResponse],
     summary="Pobranie próbek dodanych przez użytkowników",
@@ -284,17 +242,6 @@ async def infer_new_sample(
 
     try:
         x, y, z = await run_in_threadpool(_infer_stored_preview, stored.filename)
-    except FileNotFoundError as e:
-        await run_in_threadpool(
-            storage_service.delete_files, stored.filename, stored.thumb_filename
-        )
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "Brakuje pliku wymaganego do inferencji (modelu UMAP lub obrazu "
-                "roboczego). Dodawanie obrazów jest chwilowo niedostępne."
-            ),
-        ) from e
     except (RuntimeError, ValueError, OSError) as e:
         await run_in_threadpool(
             storage_service.delete_files, stored.filename, stored.thumb_filename
@@ -364,33 +311,6 @@ def _render_base_preview(image_path: Path) -> bytes:
         buffer = io.BytesIO()
         rgb_img.save(buffer, format="WEBP", quality=85, method=4)
         return buffer.getvalue()
-
-
-def _render_atlas_tile(atlas_id: int, tile_index: int) -> bytes:
-    atlas_path = settings.ATLASES_DIR / f"atlas_{atlas_id:04d}.webp"
-    if not atlas_path.is_file():
-        raise HTTPException(status_code=404, detail="Nie znaleziono atlasu miniatur.")
-
-    left = (tile_index % settings.ATLAS_GRID_SIZE) * settings.ATLAS_TILE_SIZE
-    top = (tile_index // settings.ATLAS_GRID_SIZE) * settings.ATLAS_TILE_SIZE
-    try:
-        with Image.open(atlas_path) as atlas:
-            tile = atlas.crop(
-                (
-                    left,
-                    top,
-                    left + settings.ATLAS_TILE_SIZE,
-                    top + settings.ATLAS_TILE_SIZE,
-                )
-            )
-            buffer = io.BytesIO()
-            tile.save(buffer, format="WEBP", quality=90, method=4)
-            tile.close()
-            return buffer.getvalue()
-    except (UnidentifiedImageError, Image.DecompressionBombError, OSError) as e:
-        raise HTTPException(
-            status_code=500, detail="Błąd odczytu miniatury z atlasu."
-        ) from e
 
 
 @router.get("/image", summary="Pobranie podglądu kadru ze zbioru bazowego")

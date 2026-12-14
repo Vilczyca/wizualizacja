@@ -18,7 +18,6 @@ Wszystkie odpowiedzi JSON i Arrow obsługują kompresję `gzip` (`GZipMiddleware
 | `GET` | `/api/search` | Wyszukiwanie pełnotekstowe (SQLite FTS5) po opisach, kategoriach i nazwach plików |
 | `GET` | `/api/image` | Podgląd pojedynczego kadru ze zbioru bazowego (WebP do 800 px) |
 | `GET` | `/api/atlases/{filename}` | Statyczne atlasy tekstur WebP (np. `atlas_0000.webp`) |
-| `GET` | `/api/cluster-atlases/{filename}` | Małe statyczne atlasy miniaturek pogrupowane według klastra |
 | `GET` | `/api/user-samples` | Lista próbek dodanych przez użytkowników |
 | `POST` | `/api/infer` | Upload nowego obrazu, inferencja `CLIP → PCA → UMAP 3D` i zapis w bazie |
 | `GET` | `/api/uploads/{filename}` | Statyczne pliki podglądu i miniatur próbek użytkowników |
@@ -152,12 +151,6 @@ Statyczne pliki tekstur z miniaturami kadrów (`atlas_0000.webp`, `atlas_0001.we
   - `row = Math.floor(tile_index / G)`
   - `u0 = col / G`, `v0 = row / G`, rozmiar kafelka UV = `1 / G`
 
-Frontend korzysta z osobnych atlasów klastrowych, aby po wyborze jednego klastra
-nie pobierać wszystkich źródłowych atlasów. Wygeneruj je po przygotowaniu
-`atlases/` poleceniem `uv run --env-file .env python src/generate_cluster_atlases.py`.
-Przykładowy plik to `/api/cluster-atlases/cluster_0_atlas_0.webp`. Każda strona
-zawiera do 1024 miniatur o rozmiarze 16×16 px; strony są pobierane na żądanie.
-
 ---
 
 ### 8. `GET /api/user-samples`
@@ -205,8 +198,8 @@ Statyczne pliki podglądów (`{id}.webp`) oraz miniatur (`{id}_thumb.webp`) doda
 
 ## Zalecany przepływ integracji na frontendzie
 
-1. **Inicjalizacja**: pobierz `GET /api/clusters`, `GET /api/viz-data` i `GET /api/user-samples`; pokaż podsumowania 40 klastrów bez pobierania atlasów.
-2. **Wybór klastra**: po wyborze klastra pobierz tylko jego pliki `/api/cluster-atlases/cluster_{id}_atlas_{page}.webp`.
-3. **Interakcja (kliknięcie miniatury o indeksie `i`)**: wywołaj `GET /api/samples/{i}` po opis/metadane i dopiero potem załaduj pełny podgląd z zwróconego `image_url`.
+1. **Inicjalizacja**: pobierz `GET /api/meta`, `GET /api/clusters`, `GET /api/viz-data` (~2,4 MB) i `GET /api/user-samples`.
+2. **Render 3D**: narysuj chmurę punktów z `viz_data.arrow`, kolorując punkty po `cluster` (kolory z `/api/clusters`), a przy zbliżeniu doładowuj atlasy z `/api/atlases/atlas_XXXX.webp`.
+3. **Interakcja (kliknięcie punktu `i`)**: wywołaj `GET /api/samples/{i}` po opis/metadane oraz załaduj duży podgląd z zwróconego `image_url`.
 4. **Wyszukiwanie**: wywołaj `GET /api/search?q=...` i podświetl na chmurze 3D zwrócone indeksy `idx`.
 5. **Dodanie obrazu**: wyślij formularz na `POST /api/infer` i dodaj zwrócony punkt (`x, y, z`, `thumb_url`, `image_url`) do sceny.

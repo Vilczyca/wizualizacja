@@ -17,8 +17,7 @@ BE/
 │   ├── extract_features.py           # Etap 1: Ekstrakcja 512D embeddingów CLIP do plików Parquet
 │   ├── merge_checkpoints.py          # Etap 1b: Scalanie checkpointów, deduplikacja i weryfikacja
 │   ├── train_reducer.py              # Etap 2: PCA -> UMAP 3D, KMeans, metadata.db i lekki viz_data.arrow
-│   ├── generate_atlases.py           # Etap 3: Generowanie atlasów miniatur WebP
-│   └── generate_cluster_atlases.py   # Etap 4: Przepakowanie miniatur według klastrów
+│   └── generate_atlases.py           # Etap 3: Generowanie atlasów miniatur WebP
 ├── API.md                            # Pełna dokumentacja endpointów REST dla frontendu
 ├── .env.example                      # Szablon zmiennych środowiskowych
 ├── .gitignore                        # Wykluczenia artefaktów ML, cache oraz plików lokalnych
@@ -63,7 +62,7 @@ W systemie Windows plik `.env` musi być zapisany w kodowaniu UTF-8 bez znacznik
 ### Przykładowy plik `.env`
 
 ```env
-VIZ_DATA_DIR=../data
+VIZ_DATA_DIR=./data
 HF_HOME=./data/huggingface_cache
 HF_TOKEN=
 DRY_RUN=false
@@ -78,16 +77,13 @@ Aby polecenia uruchamiane przez `uv run` wczytywały lokalną konfigurację, nal
 
 ## 3. Uruchomienie serwera API
 
-Serwer API może wystartować i udostępniać wizualizację bez modelu UMAP. Do widoku pełnego zbioru wymagane są poniższe artefakty w katalogu `VIZ_DATA_DIR`:
+Uruchomienie samego serwera API bez ponownego przeliczania całego zbioru danych wymaga wygenerowanych artefaktów wewnątrz katalogu wskazanego przez `VIZ_DATA_DIR`:
 
 * `viz_data.arrow`: lekka mapa punktów 3D (`x`, `y`, `z`, `cluster`, `atlas_id`, `tile_index`, ok. 2,4 MB).
 * `metadata.db`: baza SQLite + FTS5 z pełnymi metadanymi punktów (pobierane leniwie przez `/api/samples/{idx}` i `/api/search`).
 * `clusters.json`: definicje klastrów KMeans (kolory i liczebności).
+* `models/umap_reducer.pkl`: zapisany potok `PCA → UMAP` rzutujący nowe obrazy na istniejącą przestrzeń.
 * `atlases/atlas_*.webp`: atlasy tekstur WebP z miniaturami 64×64.
-* `cluster_atlases/cluster_*_atlas_*.webp`: mniejsze atlasowe strony 16×16 px,
-  pobierane dopiero po wyborze klastra.
-
-Do dodawania obrazów potrzebny jest również zgodny z pełną mapą `models/umap_reducer.pkl` oraz dostęp do wag CLIP. Oryginalne obrazy, umieszczone domyślnie w `raw_data/train_images/`, są potrzebne do podglądu pojedynczych kadrów w wyższej rozdzielczości; sama mapa i miniatury z atlasów działają bez nich.
 
 Start serwera lokalnego odbywa się poleceniem:
 
@@ -105,14 +101,12 @@ Po uruchomieniu dostępne są następujące zasoby (szczegółowe przykłady ż�
 * `GET /api/search?q=...`: wyszukiwanie pełnotekstowe FTS5 po opisach, kategoriach i nazwach plików.
 * `GET /api/image?path=...`: podgląd pojedynczego kadru ze zbioru bazowego (WebP).
 * `GET /api/atlases/{filename}`: statyczne atlasy miniatur WebP.
-* `GET /api/cluster-atlases/{filename}`: statyczne miniaturowe atlasy pogrupowane
-  według klastra.
 * `GET /api/user-samples` oraz `GET /api/uploads/{filename}`: próbki dodane przez użytkowników.
 * `POST /api/infer`: upload obrazu (`multipart/form-data`), wyliczenie współrzędnych 3D i zapis próbki.
 
 ## 4. Odtworzenie potoku ML od zera
 
-Pełny proces przygotowania danych składa się z kolejnych etapów.
+Pełny proces przygotowania danych składa się z trzech kolejnych skryptów.
 
 ### Wariant A: Test próbny na podzbiorze ewaluacyjnym
 
@@ -145,15 +139,6 @@ Wymaga ustawienia `DRY_RUN=false` w pliku `.env`.
    uv run --env-file .env python src/train_reducer.py
    ```
    Skrypt trenuje model UMAP na pełnej macierzy wektorów, zapisuje model w katalogu `models/` oraz eksportuje odchudzony plik `viz_data.arrow` pozbawiony surowych wektorów 512D.
-
-4. Generowanie atlasów miniatur i ich wersji pogrupowanej według klastrów:
-   ```bash
-   uv run --env-file .env python src/generate_atlases.py
-   uv run --env-file .env python src/generate_cluster_atlases.py
-   ```
-   Drugi skrypt przepakowuje istniejące atlasowe kafelki w jednym przebiegu.
-   Nie wymaga oryginalnych obrazów, jeśli źródłowe `atlases/` są już dostępne.
-   Wymaga ponownego uruchomienia po zmianie punktów lub źródłowych atlasów.
 
 ## 5. Kontrola jakości kodu
 
