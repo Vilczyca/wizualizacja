@@ -24,10 +24,11 @@ import {
   type UserSample,
 } from "../../api";
 
-const MIN_DISTANCE = 12;
+const MIN_DISTANCE = 6;
 const MAX_DISTANCE = 200;
 const CLUSTER_DETAIL_ZOOM = 52;
 const CLUSTER_FOCUS_ZOOM = 72;
+const COORDINATE_SEARCH_ZOOM = 98;
 const GIZMO_MARGIN = 88;
 const GIZMO_HOVER_RADIUS = 64;
 const LEGEND_LEFT = 156;
@@ -74,6 +75,7 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
   const [points, setPoints] = useState<Point[] | null>(null);
   const [clusters, setClusters] = useState<ClusterInfo[] | null>(null);
   const [selectedClusterId, setSelectedClusterId] = useState<number | null>(null);
+  const [focusedPointIndex, setFocusedPointIndex] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selectedSample, setSelectedSample] = useState<PreviewDetails | null>(null);
   const [previewUsesThumbnail, setPreviewUsesThumbnail] = useState(false);
@@ -209,7 +211,13 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
   }, []);
 
   const focusOnPosition = useCallback(
-    (x: number, y: number, z: number, clusterId: number | null) => {
+    (
+      x: number,
+      y: number,
+      z: number,
+      clusterId: number | null,
+      focusZoom = CLUSTER_FOCUS_ZOOM,
+    ) => {
       const controls = controlsRef.current;
       if (!controls) return;
 
@@ -221,9 +229,9 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
       controls.target.set(x, y, z);
       controls.object.position
         .copy(controls.target)
-        .addScaledVector(direction, zoomToDistance(CLUSTER_FOCUS_ZOOM));
+        .addScaledVector(direction, zoomToDistance(focusZoom));
       controls.update();
-      setZoom(CLUSTER_FOCUS_ZOOM);
+      setZoom(focusZoom);
     },
     [],
   );
@@ -294,13 +302,14 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
     setCoordinateSearchResult(
       `Najbliżej: klaster ${nearestPoint.cluster}, X ${coordinateFormatter.format(nearestPoint.x)}, Y ${coordinateFormatter.format(nearestPoint.y)}, Z ${coordinateFormatter.format(nearestPoint.z)}.`,
     );
+    setFocusedPointIndex(nearestIndex);
     focusOnPosition(
       nearestPoint.x,
       nearestPoint.y,
       nearestPoint.z,
       nearestPoint.cluster,
+      COORDINATE_SEARCH_ZOOM,
     );
-    void handlePointSelect(nearestIndex);
   };
 
   const closeSamplePreview = () => {
@@ -321,7 +330,10 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
         controls.object.position.distanceTo(controls.target),
       );
       setZoom(nextZoom);
-      if (nextZoom < CLUSTER_DETAIL_ZOOM) setSelectedClusterId(null);
+      if (nextZoom < CLUSTER_DETAIL_ZOOM) {
+        setSelectedClusterId(null);
+        setFocusedPointIndex(null);
+      }
       const { x, y, z } = controls.object.position;
       setCameraPosition([x, y, z]);
     }
@@ -329,7 +341,10 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
 
   const handleZoomChange = (value: number) => {
     setZoom(value);
-    if (value < CLUSTER_DETAIL_ZOOM) setSelectedClusterId(null);
+    if (value < CLUSTER_DETAIL_ZOOM) {
+      setSelectedClusterId(null);
+      setFocusedPointIndex(null);
+    }
 
     const controls = controlsRef.current;
     if (!controls) return;
@@ -349,6 +364,7 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
     if (!controls) return;
 
     setSelectedClusterId(cluster.id);
+    setFocusedPointIndex(null);
     const direction = controls.object.position
       .clone()
       .sub(controls.target)
@@ -469,6 +485,7 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
             cameraPosition={cameraPosition}
             isClusterOverview={showClusterOverview}
             selectedClusterId={showClusterOverview ? null : selectedClusterId}
+            focusedPointIndex={focusedPointIndex}
             onStatsChange={handleStatsChange}
             onClusterSelect={handleClusterSelect}
             onPointSelect={handlePointSelect}

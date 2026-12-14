@@ -28,18 +28,20 @@ interface AtlasPointGroup {
   pageIndex: number;
   positions: Float32Array;
   tileIndices: Float32Array;
+  focusScales: Float32Array;
   pointIndices: number[];
 }
 
 const vertexShader = `
   attribute float tileIndex;
+  attribute float focusScale;
   uniform float pointSize;
   varying float vTileIndex;
 
   void main() {
     vec4 viewPosition = modelViewMatrix * vec4(position, 1.0);
     gl_Position = projectionMatrix * viewPosition;
-    gl_PointSize = pointSize * (300.0 / max(1.0, -viewPosition.z));
+    gl_PointSize = pointSize * mix(1.0, 3.5, focusScale) * (300.0 / max(1.0, -viewPosition.z));
     vTileIndex = tileIndex;
   }
 `;
@@ -79,6 +81,7 @@ interface PointCloudProps {
   cameraPosition: [number, number, number];
   isClusterOverview: boolean;
   selectedClusterId: number | null;
+  focusedPointIndex: number | null;
   onStatsChange: (stats: PointCloudStats) => void;
   onClusterSelect: (cluster: ClusterLocation) => void;
   onPointSelect: (idx: number) => void;
@@ -164,6 +167,7 @@ function AtlasPoints({
     const geometry = new BufferGeometry();
     geometry.setAttribute("position", new BufferAttribute(group.positions, 3));
     geometry.setAttribute("tileIndex", new BufferAttribute(group.tileIndices, 1));
+    geometry.setAttribute("focusScale", new BufferAttribute(group.focusScales, 1));
     geometry.computeBoundingSphere();
     return geometry;
   }, [group]);
@@ -271,6 +275,7 @@ export function PointCloud({
   cameraPosition,
   isClusterOverview,
   selectedClusterId,
+  focusedPointIndex,
   onStatsChange,
   onClusterSelect,
   onPointSelect,
@@ -294,6 +299,7 @@ export function PointCloud({
         pageIndex: number;
         positions: number[];
         tileIndices: number[];
+        focusScales: number[];
         pointIndices: number[];
       }
     >();
@@ -335,6 +341,7 @@ export function PointCloud({
           pageIndex,
           positions: [],
           tileIndices: [],
+          focusScales: [],
           pointIndices: [],
         };
         groups.set(groupKey, group);
@@ -342,6 +349,7 @@ export function PointCloud({
 
       group.positions.push(point.x, point.y, point.z);
       group.tileIndices.push(tileIndex);
+      group.focusScales.push(pointIndex === focusedPointIndex ? 1 : 0);
       group.pointIndices.push(pointIndex);
     }
 
@@ -369,10 +377,18 @@ export function PointCloud({
         pageIndex: group.pageIndex,
         positions: new Float32Array(group.positions),
         tileIndices: new Float32Array(group.tileIndices),
+        focusScales: new Float32Array(group.focusScales),
         pointIndices: group.pointIndices,
       })),
     };
-  }, [clusters, isClusterOverview, points, selectedClusterId, userSamples]);
+  }, [
+    clusters,
+    focusedPointIndex,
+    isClusterOverview,
+    points,
+    selectedClusterId,
+    userSamples,
+  ]);
 
   const viewProjection = useMemo(() => new Matrix4(), []);
   const lastViewProjection = useRef(new Matrix4());
