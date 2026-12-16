@@ -9,7 +9,6 @@ import {
   Points,
   ShaderMaterial,
   SRGBColorSpace,
-  SpriteMaterial,
   TextureLoader,
   Vector3,
 } from "three";
@@ -23,6 +22,7 @@ import {
 } from "../../api";
 
 const STATS_UPDATE_INTERVAL = 0.1;
+const POINT_SIZE = 0.5;
 interface AtlasPointGroup {
   atlasId: number;
   positions: Float32Array;
@@ -62,6 +62,27 @@ const fragmentShader = `
     );
 
     gl_FragColor = texture2D(atlas, atlasUv);
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+  }
+`;
+
+const userSampleVertexShader = `
+  uniform float pointSize;
+
+  void main() {
+    vec4 viewPosition = modelViewMatrix * vec4(position, 1.0);
+    gl_Position = projectionMatrix * viewPosition;
+    gl_PointSize = pointSize * (300.0 / max(1.0, -viewPosition.z));
+  }
+`;
+
+const userSampleFragmentShader = `
+  uniform sampler2D map;
+
+  void main() {
+    vec2 uv = vec2(gl_PointCoord.x, 1.0 - gl_PointCoord.y);
+    gl_FragColor = texture2D(map, uv);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -146,13 +167,10 @@ function getVisiblePointStats(
 function AtlasPoints({
   group,
   meta,
-  onPointSelect,
 }: {
   group: AtlasPointGroup;
   meta: DatasetMeta;
-  onPointSelect: (idx: number) => void;
 }) {
-  const { width, height } = useThree((state) => state.size);
   const sourceTexture = useLoader(
     TextureLoader,
     `${API_BASE_URL}/api/atlases/atlas_${String(group.atlasId).padStart(4, "0")}.webp`,
@@ -184,7 +202,7 @@ function AtlasPoints({
           atlas: { value: texture },
           atlasGridSize: { value: meta.atlas_grid_size },
           atlasTileSize: { value: meta.atlas_tile_size },
-          pointSize: { value: 0.5 },
+          pointSize: { value: POINT_SIZE },
         },
         vertexShader,
         fragmentShader,
@@ -197,31 +215,6 @@ function AtlasPoints({
       geometry={geometry}
       material={material}
       userData={{ pointIndices: group.pointIndices }}
-      onClick={(event) => {
-        event.stopPropagation();
-        const projected = new Vector3();
-        let closestDistance = Infinity;
-        let closestIndex: number | undefined;
-
-        for (const intersection of event.intersections) {
-          if (!(intersection.object instanceof Points) || intersection.index === undefined) continue;
-          const pointIndices: number[] | undefined = intersection.object.userData.pointIndices;
-          const pointIndex = pointIndices?.[intersection.index];
-          if (pointIndex === undefined) continue;
-          const position = intersection.object.geometry.getAttribute("position");
-          projected.fromBufferAttribute(position, intersection.index)
-            .applyMatrix4(intersection.object.matrixWorld)
-            .project(event.camera);
-          const dx = (projected.x - event.pointer.x) * width;
-          const dy = (projected.y - event.pointer.y) * height;
-          const distance = dx * dx + dy * dy;
-          if (distance < closestDistance) {
-            closestDistance = distance;
-            closestIndex = pointIndex;
-          }
-        }
-        if (closestIndex !== undefined) onPointSelect(closestIndex);
-      }}
     />
   );
 }
@@ -259,12 +252,10 @@ function UserSampleMarker({
   sample,
   sceneScale,
   sceneCenter,
-  onSelect,
 }: {
   sample: UserSample;
   sceneScale: number;
   sceneCenter: [number, number, number];
-  onSelect: (sample: UserSample) => void;
 }) {
   const sourceTexture = useLoader(
     TextureLoader,
@@ -275,34 +266,51 @@ function UserSampleMarker({
     clonedTexture.colorSpace = SRGBColorSpace;
     clonedTexture.minFilter = LinearFilter;
     clonedTexture.magFilter = LinearFilter;
+    clonedTexture.generateMipmaps = false;
     clonedTexture.needsUpdate = true;
     return clonedTexture;
   }, [sourceTexture]);
 
+  const posX = (sample.x - sceneCenter[0]) * sceneScale;
+  const posY = (sample.y - sceneCenter[1]) * sceneScale;
+  const posZ = (sample.z - sceneCenter[2]) * sceneScale;
+
+  const geometry = useMemo(() => {
+    const nextGeometry = new BufferGeometry();
+    nextGeometry.setAttribute(
+      "position",
+      new BufferAttribute(new Float32Array([posX, posY, posZ]), 3),
+    );
+    nextGeometry.computeBoundingSphere();
+    return nextGeometry;
+  }, [posX, posY, posZ]);
+
   const material = useMemo(
     () =>
-      new SpriteMaterial({
-        map: texture,
-        transparent: true,
-        alphaTest: 0.05,
-        depthWrite: false,
+      new ShaderMaterial({
+        uniforms: {
+          map: { value: texture },
+          pointSize: { value: POINT_SIZE },
+        },
+        vertexShader: userSampleVertexShader,
+        fragmentShader: userSampleFragmentShader,
       }),
     [texture],
   );
 
+  useEffect(() => {
+    return () => {
+      geometry.dispose();
+      material.dispose();
+      texture.dispose();
+    };
+  }, [geometry, material, texture]);
+
   return (
-    <sprite
-      position={[
-        (sample.x - sceneCenter[0]) * sceneScale,
-        (sample.y - sceneCenter[1]) * sceneScale,
-        (sample.z - sceneCenter[2]) * sceneScale,
-      ]}
-      scale={[0.7, 0.7, 1]}
+    <points
+      geometry={geometry}
       material={material}
-      onClick={(event) => {
-        event.stopPropagation();
-        onSelect(sample);
-      }}
+      userData={{ userSample: sample }}
     />
   );
 }
@@ -323,6 +331,7 @@ export function PointCloud({
   onPointSelect,
   onUserSampleSelect,
 }: PointCloudProps) {
+  const { width, height } = useThree((state) => state.size);
   const { positions, bounds, atlasGroups } = useMemo(() => {
     const selectedPointIndices =
       selectedClusterId === null
@@ -460,8 +469,80 @@ export function PointCloud({
     onStatsChange(stats);
   });
 
+  const visibleUserSamples = useMemo(() => {
+    if (isClusterOverview || selectedClusterId === null || userSamples.length === 0) {
+      return [];
+    }
+    return userSamples.filter((sample) => {
+      let nearestClusterId: number | null = null;
+      let nearestDistance = Infinity;
+      for (let i = 0; i < points.length; i++) {
+        const point = points[i];
+        const distance =
+          (point.x - sample.x) ** 2 +
+          (point.y - sample.y) ** 2 +
+          (point.z - sample.z) ** 2;
+        if (distance < nearestDistance) {
+          nearestDistance = distance;
+          nearestClusterId = point.cluster;
+        }
+      }
+      return nearestClusterId === selectedClusterId;
+    });
+  }, [isClusterOverview, points, selectedClusterId, userSamples]);
+
   return (
-    <group>
+    <group
+      onClick={(event) => {
+        const projected = new Vector3();
+        let closestDistance = Infinity;
+        let closestTarget:
+          | { type: "point"; index: number }
+          | { type: "userSample"; sample: UserSample }
+          | null = null;
+
+        for (const intersection of event.intersections) {
+          if (
+            !(intersection.object instanceof Points) ||
+            intersection.index === undefined
+          ) {
+            continue;
+          }
+          const position = intersection.object.geometry.getAttribute("position");
+          if (!position) continue;
+
+          const userSample: UserSample | undefined =
+            intersection.object.userData.userSample;
+          const pointIndices: number[] | undefined =
+            intersection.object.userData.pointIndices;
+          const pointIndex = pointIndices?.[intersection.index];
+          if (!userSample && pointIndex === undefined) continue;
+
+          projected
+            .fromBufferAttribute(position, intersection.index)
+            .applyMatrix4(intersection.object.matrixWorld)
+            .project(event.camera);
+          const dx = (projected.x - event.pointer.x) * width;
+          const dy = (projected.y - event.pointer.y) * height;
+          const distance = dx * dx + dy * dy;
+
+          if (distance < closestDistance) {
+            closestDistance = distance;
+            closestTarget = userSample
+              ? { type: "userSample", sample: userSample }
+              : { type: "point", index: pointIndex! };
+          }
+        }
+
+        if (!closestTarget) return;
+        event.stopPropagation();
+        if (closestTarget.type === "userSample") {
+          onUserSampleSelect(closestTarget.sample);
+        } else {
+          onPointSelect(closestTarget.index);
+        }
+      }}
+    >
       {isClusterOverview
         ? clusters.map((cluster) => (
             <ClusterMarker
@@ -474,12 +555,12 @@ export function PointCloud({
           ))
         : atlasGroups.map((group) => (
             <Suspense key={group.atlasId} fallback={null}>
-              <AtlasPoints group={group} meta={meta} onPointSelect={onPointSelect} />
+              <AtlasPoints group={group} meta={meta} />
             </Suspense>
           ))}
-      {userSamples.map((sample) => (
+      {visibleUserSamples.map((sample) => (
         <Suspense key={sample.id} fallback={null}>
-          <UserSampleMarker sample={sample} sceneScale={sceneScale} sceneCenter={sceneCenter} onSelect={onUserSampleSelect} />
+          <UserSampleMarker sample={sample} sceneScale={sceneScale} sceneCenter={sceneCenter} />
         </Suspense>
       ))}
       {positions.length > 0 && (
