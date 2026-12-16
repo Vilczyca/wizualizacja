@@ -155,8 +155,8 @@ def _save_json_atomic(data: dict, path: Path) -> None:
 def main() -> None:
     if not INPUT_FILE.exists():
         raise FileNotFoundError(
-            f"Brak scalonego pliku embeddingów: {INPUT_FILE}. "
-            "Uruchom najpierw src/merge_checkpoints.py."
+            f"Brak pliku embeddingów: {INPUT_FILE}. "
+            "Uruchom najpierw src/extract_features.py."
         )
 
     REDUCER_MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)

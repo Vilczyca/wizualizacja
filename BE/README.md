@@ -12,16 +12,14 @@ BE/
 │   │   ├── domain/schemas.py         # Modele walidacji danych Pydantic v2
 │   │   ├── infrastructure/           # SQLite (user_samples.db, metadata.db + FTS5), indeks plików
 │   │   ├── services/                 # ClipFeatureExtractor, MLService (CLIP + PCA 3D), ImageStorageService
-│   │   ├── config.py                 # Centralna konfiguracja (auto-ładowanie BE/.env i ścieżki wzgl. BE/)
+│   │   ├── config.py                 # Centralna konfiguracja (auto-ładowanie .env z roota projektu)
 │   │   └── main.py                   # Punkt wejścia aplikacji ASGI, GZip i CORS
-│   ├── extract_features.py           # Etap 1: Ekstrakcja 512D embeddingów CLIP do plików Parquet
-│   ├── merge_checkpoints.py          # Etap 1b: Scalanie checkpointów, deduplikacja i weryfikacja
+│   ├── extract_features.py           # Etap 1: Ekstrakcja 512D embeddingów CLIP do raw_embeddings.parquet
 │   ├── train_reducer.py              # Etap 2: Normalizacja + PCA 3D, KMeans, metadata.db, pca_meta.json i viz_data.arrow
 │   └── generate_atlases.py           # Etap 3: Generowanie atlasów miniatur WebP
 ├── API.md                            # Pełna dokumentacja endpointów REST dla frontendu
 ├── DOKUMENTACJA.md                   # Szczegółowy opis architektury i procesu end-to-end
 ├── Dockerfile                        # Kontener serwera API (HEALTHCHECK -> /api/health)
-├── .env.example                      # Szablon zmiennych środowiskowych
 ├── .gitignore                        # Wykluczenia artefaktów ML, cache oraz plików lokalnych
 ├── pyproject.toml                    # Zależności projektu i konfiguracja lintera Ruff
 └── uv.lock                           # Zablokowane wersje pakietów
@@ -45,9 +43,9 @@ uv sync
 
 ## 2. Konfiguracja zmiennych środowiskowych
 
-Wszystkie ustawienia zależne od maszyny, ścieżki dyskowe oraz parametry potoku są zarządzane centralnie przez moduł `be/config.py`. Konfiguracja odbywa się za pomocą pliku `.env` w katalogu `BE/`, utworzonego na podstawie szablonu `.env.example`. Plik `.env` jest ignorowany przez system kontroli wersji Git.
+Wszystkie ustawienia zależne od maszyny, ścieżki dyskowe oraz parametry potoku są zarządzane centralnie przez moduł `be/config.py`. Konfiguracja odbywa się za pomocą wspólnego pliku `.env` w katalogu głównym projektu, utworzonego na podstawie szablonu `../.env.example`. Plik `.env` jest ignorowany przez system kontroli wersji Git.
 
-Moduł `config.py` automatycznie ładuje `BE/.env` oraz rozwiązuje ścieżki względne względem katalogu `BE/`, dzięki czemu serwer i skrypty działają poprawnie niezależnie od bieżącego katalogu roboczego (`cwd`).
+Moduł `config.py` automatycznie ładuje `.env` z katalogu głównego projektu oraz rozwiązuje ścieżki względne, dzięki czemu serwer i skrypty działają poprawnie niezależnie od bieżącego katalogu roboczego (`cwd`).
 
 W systemie Windows plik `.env` musi być zapisany w kodowaniu UTF-8 bez znacznika BOM. Obecność nagłówka BOM na początku pliku powoduje błąd parsowania po stronie `uv` i zignorowanie wszystkich zmiennych.
 
@@ -61,27 +59,27 @@ W systemie Windows plik `.env` musi być zapisany w kodowaniu UTF-8 bez znacznik
 * `MOCK_ML`: flaga pomocnicza dla środowiska deweloperskiego. Ustawienie `true` pozwala uruchomić i testować API bez ładowania modelu CLIP (zwraca deterministyczne/testowe współrzędne zamiast uruchamiać inferencję sieci neuronowej). Wartość domyślna to `false`.
 * `PCA_COMPONENTS`: liczba wymiarów docelowych redukcji PCA. Wartość domyślna to `3`.
 * `EMBEDDING_NORM`: tryb normalizacji wektorów cech przed redukcją PCA, stosowany wyłącznie w `train_reducer.py` i zapisywany wewnątrz `sklearn.pipeline.Pipeline` w `pca_reducer.pkl`. Dozwolone wartości: `auto|none|l2|standard`. Wartość domyślna to `auto`.
-* `BATCH_SIZE`: rozmiar paczki obrazów przetwarzanych jednocześnie przez model CLIP na GPU. Wartość domyślna to `512` (w `.env.example` `1024`). Na kartach graficznych z mniejszą ilością pamięci VRAM wartość tę należy zmniejszyć, na przykład do `128` lub `256`.
+* `BATCH_SIZE`: rozmiar paczki obrazów przetwarzanych jednocześnie przez model CLIP na GPU. Wartość domyślna to `512`. Na kartach graficznych z mniejszą ilością pamięci VRAM wartość tę należy zmniejszyć, na przykład do `128` lub `256`.
 * `NUM_WORKERS`: liczba równoległych procesów CPU dekodujących obrazy podczas ekstrakcji cech. Wartość domyślna to `6`.
 * `CORS_ORIGINS`: lista adresów frontendu uprawnionych do wykonywania zapytań do API, oddzielona przecinkami. Wartość domyślna to `http://localhost:5173,http://127.0.0.1:5173`.
 
 ### Przykładowy plik `.env`
 
 ```env
-VIZ_DATA_DIR=./data
-HF_HOME=./data/huggingface_cache
+VIZ_DATA_DIR=./BE/data
+HF_HOME=./BE/data/huggingface_cache
 HF_TOKEN=
 DRY_RUN=false
 DRY_RUN_LIMIT=2048
 MOCK_ML=false
 PCA_COMPONENTS=3
 EMBEDDING_NORM=auto
-BATCH_SIZE=1024
+BATCH_SIZE=512
 NUM_WORKERS=6
 CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
 ```
 
-Aby polecenia uruchamiane przez `uv run` wczytywały lokalną konfigurację także na poziomie środowiska procesu, można dodatkowo podawać flagę `--env-file .env`, natomiast `config.py` automatycznie wczyta `BE/.env` niezależnie od `cwd`.
+Moduł `config.py` automatycznie wczytuje `.env` z katalogu głównego projektu niezależnie od `cwd`.
 
 ## 3. Uruchomienie serwera API
 
@@ -94,14 +92,14 @@ Uruchomienie samego serwera API bez ponownego przeliczania całego zbioru danych
 * `atlases/atlas_*.webp`: atlasy tekstur WebP z miniaturami 64×64.
 
 > [!NOTE]
-> * Moduł `config.py` automatycznie ładuje `BE/.env` i rozwiązuje ścieżki względem katalogu `BE/` niezależnie od katalogu roboczego (`cwd`).
+> * Moduł `config.py` automatycznie ładuje `.env` z katalogu głównego projektu niezależnie od katalogu roboczego (`cwd`).
 > * Ustawienie `MOCK_ML=true` pozwala uruchomić i testować API bez ładowania modelu CLIP.
 > * Endpoint `GET /api/image?path=...` posiada automatyczny fallback: gdy na maszynie brak 179 GB surowych klatek w `raw_data/train_images/`, serwer wycina odpowiedni kafelek bezpośrednio z `atlases/atlas_*.webp` na podstawie `atlas_id` i `tile_index` z `metadata.db`.
 
 Start serwera lokalnego odbywa się poleceniem (z katalogu `BE/`):
 
 ```bash
-uv run --env-file .env uvicorn be.main:app --host 127.0.0.1 --port 8000 --reload
+uv run uvicorn be.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
 Po uruchomieniu dostępne są następujące zasoby (szczegółowe przykłady żądań i odpowiedzi znajdują się w [API.md](./API.md)):
@@ -122,17 +120,16 @@ Po uruchomieniu dostępne są następujące zasoby (szczegółowe przykłady ż�
 
 ## 4. Odtworzenie potoku ML od zera
 
-Pełny proces przygotowania danych składa się z czterech kolejnych skryptów.
+Pełny proces przygotowania danych składa się z trzech kolejnych skryptów.
 
 ### Wariant A: Test próbny na podzbiorze ewaluacyjnym
 
 Pozwala zweryfikować poprawność konfiguracji oraz działanie ekstrakcji cech na zbiorze o rozmiarze około 670 MB. Wymaga ustawienia `DRY_RUN=true` w pliku `.env`, a następnie uruchomienia kolejno:
 
 ```bash
-uv run --env-file .env python src/extract_features.py
-uv run --env-file .env python src/merge_checkpoints.py
-uv run --env-file .env python src/train_reducer.py
-uv run --env-file .env python src/generate_atlases.py
+uv run python src/extract_features.py
+uv run python src/train_reducer.py
+uv run python src/generate_atlases.py
 ```
 
 ### Wariant B: Pełny zbiór treningowy
@@ -141,25 +138,19 @@ Wymaga ustawienia `DRY_RUN=false` w pliku `.env`.
 
 1. Ekstrakcja cech CLIP:
    ```bash
-   uv run --env-file .env python src/extract_features.py
+   uv run python src/extract_features.py
    ```
-   Skrypt korzysta ze wspólnego modułu `be/services/feature_extractor.py` (`ClipFeatureExtractor`, obsługa CUDA, Apple MPS i CPU oraz trybu offline przez `HF_HOME`). Nie wykonuje nadmiarowej normalizacji L2 — surowa decyzja o normalizacji zapada dopiero na etapie `train_reducer.py`. Przy pierwszym uruchomieniu skrypt pobierze wieloczęściowe archiwum `images.z01` do `images.z05` wraz z `images.zip` o łącznym rozmiarze około 61,8 GB i wyświetli dokładną komendę dla programu 7-Zip do jego jednorazowego rozpakowania. Po wypakowaniu ponowne uruchomienie skryptu rozpocznie obliczenia. Skrypt automatycznie deduplikuje powtarzające się ścieżki obrazów i wspiera wznawianie pracy od ostatniego zapisanego pliku Parquet.
+   Skrypt korzysta ze wspólnego modułu `be/services/feature_extractor.py` (`ClipFeatureExtractor`, obsługa CUDA, Apple MPS i CPU oraz trybu offline przez `HF_HOME`). Nie wykonuje nadmiarowej normalizacji L2 — surowa decyzja o normalizacji zapada dopiero na etapie `train_reducer.py`. Przy pierwszym uruchomieniu skrypt pobierze wieloczęściowe archiwum `images.z01` do `images.z05` wraz z `images.zip` o łącznym rozmiarze około 61,8 GB i wyświetli dokładną komendę dla programu 7-Zip do jego jednorazowego rozpakowania. Po wypakowaniu ponowne uruchomienie skryptu rozpocznie obliczenia. Skrypt automatycznie deduplikuje powtarzające się ścieżki obrazów i zapisuje gotowy wynik atomowo bezpośrednio do `raw_embeddings.parquet`.
 
-2. Scalenie checkpointów i weryfikacja spójności:
+2. Redukcja wymiarowości PCA 3D i budowa baz:
    ```bash
-   uv run --env-file .env python src/merge_checkpoints.py
-   ```
-   Skrypt łączy pliki cząstkowe w jedną macierz `raw_embeddings.parquet`, weryfikuje brak wartości pustych oraz wykonuje test podobieństwa cosinusowego.
-
-3. Redukcja wymiarowości PCA 3D i budowa baz:
-   ```bash
-   uv run --env-file .env python src/train_reducer.py
+   uv run python src/train_reducer.py
    ```
    Skrypt stosuje wybraną normalizację (`EMBEDDING_NORM=auto|none|l2|standard`), trenuje deterministyczny model `PCA(n_components=3)` (`PCA_COMPONENTS=3`) oraz klasteryzację `MiniBatchKMeans`. Zapisuje potok `sklearn.pipeline.Pipeline` do `models/pca_reducer.pkl`, metryki jakości (`explained_variance_ratio` oraz `silhouette_3d`) do `models/pca_meta.json`, a także generuje `clusters.json`, `metadata.db` i odchudzony plik `viz_data.arrow`. Przy ponownym przeliczeniu PCA 3D na istniejących danych `train_reducer.py` zachowuje dotychczasowe mapowania atlasów (`atlas_id`, `tile_index`).
 
-4. Generowanie atlasów tekstur WebP:
+3. Generowanie atlasów tekstur WebP:
    ```bash
-   uv run --env-file .env python src/generate_atlases.py
+   uv run python src/generate_atlases.py
    ```
    Skrypt pakuje miniatury 64×64 px do siatek 32×32 w plikach `atlases/atlas_*.webp` oraz aktualizuje kolumny `atlas_id` i `tile_index` w `viz_data.arrow` i `metadata.db`.
 

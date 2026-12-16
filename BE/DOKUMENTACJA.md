@@ -10,9 +10,7 @@ Dokument opisuje kompletny proces **end-to-end** backendu projektu **Wizualizacj
 flowchart TD
     HF["Hugging Face Hub<br/>VideoGameBunny/Dataset<br/>(~65 GB archiwów)"] --> E0["Etap 0: Pobranie i rozpakowanie<br/>data/raw_data/ (~179 GB)"]
     E0 --> E1["Etap 1: Ekstrakcja cech CLIP<br/>src/extract_features.py + ClipFeatureExtractor<br/>openai/clip-vit-base-patch32 (CUDA / MPS / CPU)"]
-    E1 --> CKPT["Checkpointy Parquet<br/>data/checkpoints/ (~383 MB)"]
-    CKPT --> E1B["Etap 1b: Scalanie i sanity-check<br/>src/merge_checkpoints.py"]
-    E1B --> RAW["data/raw_embeddings.parquet<br/>185 259 × 512D (~380 MB)"]
+    E1 --> RAW["data/raw_embeddings.parquet<br/>185 259 × 512D (~380 MB)"]
     RAW --> E2["Etap 2: Normalizacja, PCA 3D i klasteryzacja<br/>src/train_reducer.py<br/>EMBEDDING_NORM + PCA(3) + MiniBatchKMeans(40)"]
     E2 --> PCA["data/models/pca_reducer.pkl<br/>Pipeline: normalizacja + PCA 3D<br/>+ data/models/pca_meta.json"]
     E2 --> CLUST["data/clusters.json<br/>40 klastrów + kolory HEX (~4 KB)"]
@@ -36,7 +34,7 @@ flowchart TD
 
 ## 2. Proces krok po kroku
 
-Wszystkie etapy potoku korzystają z centralnej konfiguracji w `src/be/config.py`, która automatycznie ładuje plik `BE/.env` i rozwiązuje ścieżki względne względem katalogu `BE/` niezależnie od bieżącego katalogu roboczego (`cwd`). Projekt obsługuje dwa tryby:
+Wszystkie etapy potoku korzystają z centralnej konfiguracji w `src/be/config.py`, która automatycznie ładuje plik `.env` z katalogu głównego projektu niezależnie od bieżącego katalogu roboczego (`cwd`). Projekt obsługuje dwa tryby:
 * **Pełny zbiór (`DRY_RUN=false`)** — zbiór treningowy `conversations.json` + wieloczęściowe archiwum obrazów (~185 259 unikalnych kadrów).
 * **Tryb testowy (`DRY_RUN=true`)** — lekki podzbiór ewaluacyjny `eval.jsonl` + `eval_images.zip` (domyślnie ograniczony do `DRY_RUN_LIMIT=2048` kadrów), zapisujący artefakty z dopiskiem `_dry_run`.
 
@@ -61,25 +59,12 @@ Celem tego etapu jest zamiana każdego unikalnego kadru gry wideo w 512-wymiarow
 * **Co po kolei się dzieje:**
   1. **Parsowanie i pre-deduplikacja metadanych:** skrypt wczytuje `conversations.json` (~3,4 GB) i usuwa duplikaty po względnej ścieżce obrazu (`record["image"]`), ponieważ jeden kadr może występować w wielu turach rozmów.
   2. **Ekstrakcja opisów (`extract_caption`):** dla każdego rekordu wybierany jest pierwszy dostępny opis w kolejności: `short_caption` → `text` → pierwsza wypowiedź roli `gpt`/`assistant` z listy `conversations` → pierwsza dowolna wypowiedź (z usunięciem tagu `<image>`).
-  3. **Mechanizm wznawiania (`apply_resume_filter`):** skrypt skanuje `data/checkpoints/features_ckpt_*.parquet`, odczytuje już przetworzone `image_path` i pomija je, kontynuując numerację od kolejnego indeksu checkpointu. Uszkodzone pliki Parquet są bezpiecznie ignorowane.
-  4. **Indeksowanie plików (`VideoGameBunnyDataset`):** budowany jest szybki indeks w pamięci (`suffix_index` dla pełnej ścieżki względnej i ostatnich 2 segmentów + `basename_index` dla samej nazwy pliku), aby niezawodnie dopasowywać ścieżki z JSON-a do fizycznych plików na dysku.
-  5. **Równoległe wczytywanie i ekstrakcja przez `ClipFeatureExtractor`:** `DataLoader` dekoduje obrazy do RGB w procesach CPU, a wspólny `ClipFeatureExtractor` (`openai/clip-vit-base-patch32`) uruchamia ekstrakcję na dostępnym urządzeniu (**CUDA** w FP16, **Apple MPS** lub **CPU**) z obsługą trybu offline poprzez lokalny katalog `HF_HOME`.
-  6. **Brak nadmiarowej normalizacji:** z `extract_features.py` usunięto wielokrotną normalizację L2 — zapisywane są surowe wektory cech 512D, a decyzja o normalizacji zapada wyłącznie w Etapie 2 (`train_reducer.py`).
-  7. **Zapis checkpointów:** co `CHECKPOINT_FREQ = 10 240` obrazów (1 024 w trybie `DRY_RUN`) bufor zrzucany jest do pliku Parquet.
-* **Wyjście:** **19 plików** `data/checkpoints/features_ckpt_0001.parquet` … `features_ckpt_0019.parquet` (łącznie ~**383 MB**).
-* **Schemat każdego checkpointu:** `sample_idx`, `image_path`, `category`, `caption`, `embedding` (lista 512 liczb `float32`).
-
----
-
-### Etap 1b: Scalanie checkpointów i weryfikacja (`src/merge_checkpoints.py`)
-
-* **Wejście:** wszystkie pliki `data/checkpoints/features_ckpt_*.parquet`.
-* **Co po kolei się dzieje:**
-  1. Wczytanie i konkatenacja wszystkich plików Parquet w jedną ramkę `pandas.DataFrame`.
-  2. Ostateczna deduplikacja po kolumnie `image_path` (`keep="first"`).
-  3. Walidacja integralności: sprawdzenie, czy kolumna `embedding` nie zawiera żadnych wartości `NaN` oraz weryfikacja wymiaru wektora (512).
-  4. **Sanity-check semantyczny (Cosine Similarity):** kontrolna projekcja cosinusowa potwierdzająca poprawność semantyczną przestrzeni cech (wypisanie 3 najbardziej podobnych i 3 najmniej podobnych kadrów względem `idx=0`).
-* **Wyjście:** jeden scalony plik `data/raw_embeddings.parquet` (~**380 MB**, **185 259** unikalnych wierszy).
+  3. **Indeksowanie plików (`VideoGameBunnyDataset`):** budowany jest szybki indeks w pamięci (`suffix_index` dla pełnej ścieżki względnej i ostatnich 2 segmentów + `basename_index` dla samej nazwy pliku), aby niezawodnie dopasowywać ścieżki z JSON-a do fizycznych plików na dysku.
+  4. **Równoległe wczytywanie i ekstrakcja przez `ClipFeatureExtractor`:** `DataLoader` dekoduje obrazy do RGB w procesach CPU, a wspólny `ClipFeatureExtractor` (`openai/clip-vit-base-patch32`) uruchamia ekstrakcję na dostępnym urządzeniu (**CUDA** w FP16, **Apple MPS** lub **CPU**) z obsługą trybu offline poprzez lokalny katalog `HF_HOME`.
+  5. **Brak nadmiarowej normalizacji:** z `extract_features.py` usunięto wielokrotną normalizację L2 — zapisywane są surowe wektory cech 512D, a decyzja o normalizacji zapada wyłącznie w Etapie 2 (`train_reducer.py`).
+  6. **Atomowy zapis wyniku:** po przetworzeniu całego zbioru i sprawdzeniu braku wartości `NaN`, kompletna ramka zapisywana jest atomowo (przez plik tymczasowy i `os.replace`) bezpośrednio do `data/raw_embeddings.parquet`.
+* **Wyjście:** jeden plik `data/raw_embeddings.parquet` (~**380 MB**, **185 259** unikalnych wierszy).
+* **Schemat pliku:** `sample_idx`, `image_path`, `category`, `caption`, `embedding` (lista 512 liczb `float32`).
 
 ---
 
@@ -126,7 +111,7 @@ Aby frontend 3D (WebGL/Three.js) mógł wyświetlać miniatury dziesiątek tysi�
 ### Etap 4: Gotowy serwer API FastAPI (`src/be/`)
 
 Architektura aplikacji webowej jest podzielona na cztery warstwy:
-* `src/be/config.py` — automatycznie wczytuje `BE/.env` i rozwiązuje ścieżki względem katalogu `BE/` niezależnie od `cwd`; obsługuje m.in. `MOCK_ML`, `PCA_COMPONENTS=3` i `EMBEDDING_NORM=auto`.
+* `src/be/config.py` — automatycznie wczytuje `.env` z katalogu głównego projektu niezależnie od `cwd`; obsługuje m.in. `MOCK_ML`, `PCA_COMPONENTS=3` i `EMBEDDING_NORM=auto`.
 * `src/be/main.py` — konfiguracja aplikacji ASGI, cykl życia (`lifespan`), middleware (`GZipMiddleware` od 1 KB, `CORSMiddleware`) oraz montowanie statycznych zasobów z długim cache (`CachedStaticFiles`: `Cache-Control: public, max-age=86400, immutable`).
 * `src/be/api/routes.py` — definicje endpointów REST pod prefiksem `/api`, walidacja wejścia, delegowanie operacji blokujących (SQLite, Pillow, ML, Parquet) do puli wątków przez `run_in_threadpool`.
 * `src/be/domain/schemas.py` — kontrakty żądań i odpowiedzi w Pydantic v2.
@@ -170,8 +155,7 @@ Bazowy adres lokalny: `http://localhost:8000` (w kontenerze Docker port `8000`).
 |---|---|---|---|
 | `data/raw_data/` | Etap 0 | ~179 GB | Surowe archiwa, rozpakowane kadry (`train_images/`) i `conversations.json` (opcjonalne przy uruchomionym API dzięki fallbackowi `/api/image` do atlasów). |
 | `data/huggingface_cache/` | Etap 0 / 1 | ~4,3 GB | Cache wag modelu CLIP (`openai/clip-vit-base-patch32`) oraz pobieranych zasobów HF (obsługuje tryb offline). |
-| `data/checkpoints/` | Etap 1 | ~383 MB | 19 plików pośrednich `features_ckpt_0001..0019.parquet` umożliwiających wznawianie ekstrakcji. |
-| `data/raw_embeddings.parquet` | Etap 1b | ~380 MB | Scalona i zweryfikowana macierz 185 259 wektorów 512D + metadane. |
+| `data/raw_embeddings.parquet` | Etap 1 | ~380 MB | Macierz 185 259 wektorów 512D + metadane. |
 | `data/models/pca_reducer.pkl` | Etap 2 | niewielki (KB) | Zserializowany `sklearn.pipeline.Pipeline` (`EMBEDDING_NORM` + `PCA(n_components=3)`) używany w `/api/infer` i `/api/features` (serwer obsługuje też wstecznie starszy plik `umap_reducer.pkl`). |
 | `data/models/pca_meta.json` | Etap 2 | < 1 KB | Metadane jakości redukcji PCA 3D: `explained_variance_ratio` oraz `silhouette_3d`. |
 | `data/metadata.db` | Etap 2 (+ akt. Etap 3) | ~782 MB | Baza SQLite + FTS5 dla `/api/meta`, `/api/samples/{idx}`, `/api/search` oraz fallbacku `/api/image`. |
@@ -191,11 +175,10 @@ Bazowy adres lokalny: `http://localhost:8000` (w kontenerze Docker port `8000`).
 uv sync
 
 # 2. Potok ML (kolejno)
-uv run --env-file .env python src/extract_features.py   # Etap 1: pobranie + ekstrakcja CLIP
-uv run --env-file .env python src/merge_checkpoints.py  # Etap 1b: scalenie + sanity-check
-uv run --env-file .env python src/train_reducer.py      # Etap 2: normalizacja + PCA 3D, KMeans, metadata.db, viz_data.arrow
-uv run --env-file .env python src/generate_atlases.py   # Etap 3: atlasy WebP + aktualizacja indeksów
+uv run python src/extract_features.py   # Etap 1: pobranie + ekstrakcja CLIP -> raw_embeddings.parquet
+uv run python src/train_reducer.py      # Etap 2: normalizacja + PCA 3D, KMeans, metadata.db, viz_data.arrow
+uv run python src/generate_atlases.py   # Etap 3: atlasy WebP + aktualizacja indeksów
 
 # 3. Uruchomienie serwera API
-uv run --env-file .env uvicorn be.main:app --host 127.0.0.1 --port 8000 --reload
+uv run uvicorn be.main:app --host 127.0.0.1 --port 8000 --reload
 ```
