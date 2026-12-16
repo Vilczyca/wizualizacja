@@ -7,16 +7,17 @@ Backend odpowiedzialny za ekstrakcję cech wizualnych z kadrów gier wideo przy 
 ```text
 BE/
 ├── src/
-│   ├── be/                           # Aplikacja webowa FastAPI
-│   │   ├── api/routes.py             # Endpointy REST API (/api/*)
-│   │   ├── domain/schemas.py         # Modele walidacji danych Pydantic v2
-│   │   ├── infrastructure/           # SQLite (user_samples.db, metadata.db + FTS5), indeks plików
-│   │   ├── services/                 # ClipFeatureExtractor, MLService (CLIP + PCA 3D), ImageStorageService
-│   │   ├── config.py                 # Centralna konfiguracja (auto-ładowanie .env z roota projektu)
-│   │   └── main.py                   # Punkt wejścia aplikacji ASGI, GZip i CORS
-│   ├── extract_features.py           # Etap 1: Ekstrakcja 512D embeddingów CLIP do raw_embeddings.parquet
-│   ├── train_reducer.py              # Etap 2: Normalizacja + PCA 3D, KMeans, metadata.db, pca_meta.json i viz_data.arrow
-│   └── generate_atlases.py           # Etap 3: Generowanie atlasów miniatur WebP
+│   └── be/                           # Pakiet backendu (FastAPI + potok ML)
+│       ├── api/routes.py             # Endpointy REST API (/api/*)
+│       ├── domain/schemas.py         # Modele walidacji danych Pydantic v2
+│       ├── infrastructure/           # SQLite (user_samples.db, metadata.db + FTS5), indeks plików
+│       ├── services/                 # ClipFeatureExtractor, MLService (CLIP + PCA 3D), ImageStorageService
+│       ├── pipeline/                 # Skrypty potoku offline (uruchamiane przez python -m be.pipeline.*)
+│       │   ├── extract_features.py   # Etap 1: Ekstrakcja 512D embeddingów CLIP do raw_embeddings.parquet
+│       │   ├── train_reducer.py      # Etap 2: Normalizacja + PCA 3D, KMeans, metadata.db, pca_meta.json i viz_data.arrow
+│       │   └── generate_atlases.py   # Etap 3: Generowanie atlasów miniatur WebP
+│       ├── config.py                 # Centralna konfiguracja (auto-ładowanie .env z roota projektu)
+│       └── main.py                   # Punkt wejścia aplikacji ASGI, GZip i CORS
 ├── API.md                            # Pełna dokumentacja endpointów REST dla frontendu
 ├── DOKUMENTACJA.md                   # Szczegółowy opis architektury i procesu end-to-end
 ├── Dockerfile                        # Kontener serwera API (HEALTHCHECK -> /api/health)
@@ -127,9 +128,9 @@ Pełny proces przygotowania danych składa się z trzech kolejnych skryptów.
 Pozwala zweryfikować poprawność konfiguracji oraz działanie ekstrakcji cech na zbiorze o rozmiarze około 670 MB. Wymaga ustawienia `DRY_RUN=true` w pliku `.env`, a następnie uruchomienia kolejno:
 
 ```bash
-uv run python src/extract_features.py
-uv run python src/train_reducer.py
-uv run python src/generate_atlases.py
+uv run python -m be.pipeline.extract_features
+uv run python -m be.pipeline.train_reducer
+uv run python -m be.pipeline.generate_atlases
 ```
 
 ### Wariant B: Pełny zbiór treningowy
@@ -138,19 +139,19 @@ Wymaga ustawienia `DRY_RUN=false` w pliku `.env`.
 
 1. Ekstrakcja cech CLIP:
    ```bash
-   uv run python src/extract_features.py
+   uv run python -m be.pipeline.extract_features
    ```
    Skrypt korzysta ze wspólnego modułu `be/services/feature_extractor.py` (`ClipFeatureExtractor`, obsługa CUDA, Apple MPS i CPU oraz trybu offline przez `HF_HOME`). Nie wykonuje nadmiarowej normalizacji L2 — surowa decyzja o normalizacji zapada dopiero na etapie `train_reducer.py`. Przy pierwszym uruchomieniu skrypt pobierze wieloczęściowe archiwum `images.z01` do `images.z05` wraz z `images.zip` o łącznym rozmiarze około 61,8 GB i wyświetli dokładną komendę dla programu 7-Zip do jego jednorazowego rozpakowania. Po wypakowaniu ponowne uruchomienie skryptu rozpocznie obliczenia. Skrypt automatycznie deduplikuje powtarzające się ścieżki obrazów i zapisuje gotowy wynik atomowo bezpośrednio do `raw_embeddings.parquet`.
 
 2. Redukcja wymiarowości PCA 3D i budowa baz:
    ```bash
-   uv run python src/train_reducer.py
+   uv run python -m be.pipeline.train_reducer
    ```
    Skrypt stosuje wybraną normalizację (`EMBEDDING_NORM=auto|none|l2|standard`), trenuje deterministyczny model `PCA(n_components=3)` (`PCA_COMPONENTS=3`) oraz klasteryzację `MiniBatchKMeans`. Zapisuje potok `sklearn.pipeline.Pipeline` do `models/pca_reducer.pkl`, metryki jakości (`explained_variance_ratio` oraz `silhouette_3d`) do `models/pca_meta.json`, a także generuje `clusters.json`, `metadata.db` i odchudzony plik `viz_data.arrow`. Przy ponownym przeliczeniu PCA 3D na istniejących danych `train_reducer.py` zachowuje dotychczasowe mapowania atlasów (`atlas_id`, `tile_index`).
 
 3. Generowanie atlasów tekstur WebP:
    ```bash
-   uv run python src/generate_atlases.py
+   uv run python -m be.pipeline.generate_atlases
    ```
    Skrypt pakuje miniatury 64×64 px do siatek 32×32 w plikach `atlases/atlas_*.webp` oraz aktualizuje kolumny `atlas_id` i `tile_index` w `viz_data.arrow` i `metadata.db`.
 

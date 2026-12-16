@@ -9,14 +9,14 @@ Dokument opisuje kompletny proces **end-to-end** backendu projektu **Wizualizacj
 ```mermaid
 flowchart TD
     HF["Hugging Face Hub<br/>VideoGameBunny/Dataset<br/>(~65 GB archiwów)"] --> E0["Etap 0: Pobranie i rozpakowanie<br/>data/raw_data/ (~179 GB)"]
-    E0 --> E1["Etap 1: Ekstrakcja cech CLIP<br/>src/extract_features.py + ClipFeatureExtractor<br/>openai/clip-vit-base-patch32 (CUDA / MPS / CPU)"]
+    E0 --> E1["Etap 1: Ekstrakcja cech CLIP<br/>be.pipeline.extract_features + ClipFeatureExtractor<br/>openai/clip-vit-base-patch32 (CUDA / MPS / CPU)"]
     E1 --> RAW["data/raw_embeddings.parquet<br/>185 259 × 512D (~380 MB)"]
-    RAW --> E2["Etap 2: Normalizacja, PCA 3D i klasteryzacja<br/>src/train_reducer.py<br/>EMBEDDING_NORM + PCA(3) + MiniBatchKMeans(40)"]
+    RAW --> E2["Etap 2: Normalizacja, PCA 3D i klasteryzacja<br/>be.pipeline.train_reducer<br/>EMBEDDING_NORM + PCA(3) + MiniBatchKMeans(40)"]
     E2 --> PCA["data/models/pca_reducer.pkl<br/>Pipeline: normalizacja + PCA 3D<br/>+ data/models/pca_meta.json"]
     E2 --> CLUST["data/clusters.json<br/>40 klastrów + kolory HEX (~4 KB)"]
     E2 --> META["data/metadata.db<br/>SQLite + indeks FTS5 (~782 MB)"]
     E2 --> VIZ["data/viz_data.arrow<br/>Lekka chmura 3D (~2,4 MB)"]
-    E0 --> E3["Etap 3: Generowanie atlasów<br/>src/generate_atlases.py"]
+    E0 --> E3["Etap 3: Generowanie atlasów<br/>be.pipeline.generate_atlases"]
     VIZ --> E3
     META --> E3
     E3 --> ATL["data/atlases/atlas_0000..0180.webp<br/>181 atlasów 2048×2048 px (~142 MB)"]
@@ -43,7 +43,7 @@ Wszystkie etapy potoku korzystają z centralnej konfiguracji w `src/be/config.py
 ### Etap 0: Pobranie i rozpakowanie surowych danych
 
 * **Źródło:** repozytorium `VideoGameBunny/Dataset` na Hugging Face Hub.
-* **Skrypty:** `data/raw_data/pobierz.py` (pobranie całego snapshotu przez `snapshot_download`) lub automatyczne pobieranie brakujących plików w `src/extract_features.py` przez `hf_hub_download`.
+* **Skrypty:** `data/raw_data/pobierz.py` (pobranie całego snapshotu przez `snapshot_download`) lub automatyczne pobieranie brakujących plików w `src/be/pipeline/extract_features.py` przez `hf_hub_download`.
 * **Co się dzieje:**
   1. Do katalogu `data/raw_data/` trafiają metadane `conversations.json` (~3,4 GB JSON w formacie konwersacji LLaVA/VideoGameBunny) oraz wieloczęściowe archiwum obrazów `images.z01`–`images.z05` + `images.zip` (ok. 61,8 GB) lub pojedyncze `images_full.zip`.
   2. Archiwum obrazów jest jednorazowo rozpakowywane narzędziem `7z` (`7z x ... -o data/raw_data/train_images -y`) do katalogu `data/raw_data/train_images/`. W trybie `DRY_RUN=true` rozpakowywany jest plik `eval_images.zip` do `data/raw_data/eval_images/` za pomocą standardowego modułu `zipfile`.
@@ -51,7 +51,7 @@ Wszystkie etapy potoku korzystają z centralnej konfiguracji w `src/be/config.py
 
 ---
 
-### Etap 1: Ekstrakcja cech wizualnych CLIP (`src/extract_features.py`)
+### Etap 1: Ekstrakcja cech wizualnych CLIP (`src/be/pipeline/extract_features.py`)
 
 Celem tego etapu jest zamiana każdego unikalnego kadru gry wideo w 512-wymiarowy wektor semantyczny CLIP za pomocą wspólnego modułu `be/services/feature_extractor.py` (`ClipFeatureExtractor`).
 
@@ -68,7 +68,7 @@ Celem tego etapu jest zamiana każdego unikalnego kadru gry wideo w 512-wymiarow
 
 ---
 
-### Etap 2: Normalizacja, redukcja wymiarowości PCA 3D, klasteryzacja i bazy (`src/train_reducer.py`)
+### Etap 2: Normalizacja, redukcja wymiarowości PCA 3D, klasteryzacja i bazy (`src/be/pipeline/train_reducer.py`)
 
 Ten etap upraszcza i przyspiesza wcześniejszy potok `PCA(50) → UMAP(3)` — zastępując go bezpośrednią, deterministyczną redukcją **`PCA(n_components=3)`** oraz skupiając całą logikę normalizacji w jednym miejscu.
 
@@ -93,7 +93,7 @@ Ten etap upraszcza i przyspiesza wcześniejszy potok `PCA(50) → UMAP(3)` — z
 
 ---
 
-### Etap 3: Generowanie atlasów tekstur WebP (`src/generate_atlases.py`)
+### Etap 3: Generowanie atlasów tekstur WebP (`src/be/pipeline/generate_atlases.py`)
 
 Aby frontend 3D (WebGL/Three.js) mógł wyświetlać miniatury dziesiątek tysięcy kadrów bez wykonywania setek tysięcy zapytań HTTP, klatki są pakowane w arkusze tekstur (texture atlases).
 
@@ -116,7 +116,7 @@ Architektura aplikacji webowej jest podzielona na cztery warstwy:
 * `src/be/api/routes.py` — definicje endpointów REST pod prefiksem `/api`, walidacja wejścia, delegowanie operacji blokujących (SQLite, Pillow, ML, Parquet) do puli wątków przez `run_in_threadpool`.
 * `src/be/domain/schemas.py` — kontrakty żądań i odpowiedzi w Pydantic v2.
 * `src/be/services/` & `src/be/infrastructure/` — serwisy i dostęp do danych:
-  * `ClipFeatureExtractor` (`feature_extractor.py`): wspólny moduł ekstrakcji cech CLIP 512D (CUDA, Apple MPS, CPU, offline `HF_HOME`), współdzielony z `src/extract_features.py`.
+  * `ClipFeatureExtractor` (`feature_extractor.py`): wspólny moduł ekstrakcji cech CLIP 512D (CUDA, Apple MPS, CPU, offline `HF_HOME`), współdzielony z `src/be/pipeline/extract_features.py`.
   * `MLService` (`ml_service.py`): wczytuje `models/pca_reducer.pkl` (z zachowaniem kompatybilności wstecznej dla starszego pliku `models/umap_reducer.pkl`, jeśli istnieje) oraz opcjonalnie `ClipFeatureExtractor` dla obrazów; usunięto z niego zduplikowaną normalizację L2, ponieważ normalizacja jest częścią `Pipeline` w `pca_reducer.pkl`. Obsługuje projekcję zarówno z obrazu (`POST /api/infer`), jak i z gotowych wektorów 512D (`POST /api/features` bez ładowania CLIP/GPU), a przy `MOCK_ML=true` działa całkowicie bez ładowania modelu CLIP.
   * `ImageStorageService` (`storage_service.py`): dla obrazów wgrywanych przez `POST /api/infer` generuje UUID, poprawia orientację EXIF i zapisuje w `data/uploads/` podgląd WebP (max szerokość 1280 px, quality 85) i miniaturę WebP (128×128 px, quality 80).
   * `database.py` & magazyn Parquet: obsługa `data/user_samples.db` (SQLite w trybie `WAL`) oraz zapisywanie wektorów cech 512D do `data/user_features.parquet`.
@@ -175,9 +175,9 @@ Bazowy adres lokalny: `http://localhost:8000` (w kontenerze Docker port `8000`).
 uv sync
 
 # 2. Potok ML (kolejno)
-uv run python src/extract_features.py   # Etap 1: pobranie + ekstrakcja CLIP -> raw_embeddings.parquet
-uv run python src/train_reducer.py      # Etap 2: normalizacja + PCA 3D, KMeans, metadata.db, viz_data.arrow
-uv run python src/generate_atlases.py   # Etap 3: atlasy WebP + aktualizacja indeksów
+uv run python -m be.pipeline.extract_features   # Etap 1: pobranie + ekstrakcja CLIP -> raw_embeddings.parquet
+uv run python -m be.pipeline.train_reducer      # Etap 2: normalizacja + PCA 3D, KMeans, metadata.db, viz_data.arrow
+uv run python -m be.pipeline.generate_atlases   # Etap 3: atlasy WebP + aktualizacja indeksów
 
 # 3. Uruchomienie serwera API
 uv run uvicorn be.main:app --host 127.0.0.1 --port 8000 --reload

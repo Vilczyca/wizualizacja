@@ -52,7 +52,7 @@ def main() -> None:
     if not settings.VIZ_DATA_PATH.exists():
         raise FileNotFoundError(
             f"Brak pliku wizualizacji: {settings.VIZ_DATA_PATH}. "
-            "Należy najpierw uruchomić src/train_reducer.py."
+            "Należy najpierw uruchomić python -m be.pipeline.train_reducer."
         )
 
     if not settings.BASE_IMAGES_DIR.exists():

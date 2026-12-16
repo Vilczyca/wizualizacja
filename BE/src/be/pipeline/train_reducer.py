@@ -156,7 +156,7 @@ def main() -> None:
     if not INPUT_FILE.exists():
         raise FileNotFoundError(
             f"Brak pliku embeddingów: {INPUT_FILE}. "
-            "Uruchom najpierw src/extract_features.py."
+            "Uruchom najpierw python -m be.pipeline.extract_features."
         )
 
     REDUCER_MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)

@@ -73,7 +73,7 @@ class MLService:
         if not self.mock_mode:
             msg = (
                 f"Brak wytrenowanego reduktora ({settings.REDUCER_MODEL_PATH} ani "
-                f"{settings.LEGACY_UMAP_MODEL_PATH}). Uruchom src/train_reducer.py."
+                f"{settings.LEGACY_UMAP_MODEL_PATH}). Uruchom python -m be.pipeline.train_reducer."
             )
             self.last_error = msg
             print(f"[WARN] {msg}")
@@ -157,7 +157,7 @@ class MLService:
 
         raise RuntimeError(
             f"Brak modelu reduktora ({settings.REDUCER_MODEL_PATH}). "
-            "Uruchom skrypt src/train_reducer.py przed inferencją."
+            "Uruchom skrypt python -m be.pipeline.train_reducer przed inferencją."
         )
 
     def extract_and_project(
