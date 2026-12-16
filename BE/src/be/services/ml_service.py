@@ -12,6 +12,17 @@ from PIL import Image
 from be.services.feature_extractor import ClipFeatureExtractor, resolve_device
 
 
+def load_pca_meta() -> dict[str, Any] | None:
+    """Wczytuje metadane wytrenowanego reduktora PCA z pliku JSON."""
+    if not settings.PCA_META_PATH.is_file():
+        return None
+    try:
+        data = json.loads(settings.PCA_META_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 class MLService:
     """Singleton obsługujący ekstrakcję cech CLIP oraz projekcję 3D."""
 
@@ -161,21 +172,8 @@ class MLService:
         projected = self.project_features(vector)[0]
         return vector, (float(projected[0]), float(projected[1]), float(projected[2]))
 
-    def infer_image(self, image: Image.Image) -> tuple[float, float, float]:
-        """Zwraca współrzędne 3D (x, y, z) dla przekazanego obrazu."""
-        return self.extract_and_project(image)[1]
-
     def get_status(self) -> dict[str, Any]:
         """Zwraca słownik diagnostyczny bieżącego stanu serwisu ML."""
-        pca_meta: dict[str, Any] | None = None
-        if settings.PCA_META_PATH.is_file():
-            try:
-                pca_meta = json.loads(
-                    settings.PCA_META_PATH.read_text(encoding="utf-8")
-                )
-            except (OSError, json.JSONDecodeError):
-                pca_meta = None
-
         return {
             "initialized": self.initialized,
             "mock_ml": self.mock_mode,
@@ -185,7 +183,7 @@ class MLService:
                 self.extractor is not None and self.extractor.model is not None
             ),
             "device": (self.extractor.device if self.extractor else resolve_device()),
-            "pca_meta": pca_meta,
+            "pca_meta": load_pca_meta(),
             "last_error": self.last_error,
         }
 

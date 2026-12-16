@@ -5,7 +5,7 @@ import sqlite3
 import uuid
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated
 from urllib.parse import quote
 
 import numpy as np
@@ -51,7 +51,7 @@ from be.infrastructure.metadata_db import (
     get_sample_by_idx,
     search_samples_fts,
 )
-from be.services.ml_service import ml_service
+from be.services.ml_service import load_pca_meta, ml_service
 from be.services.storage_service import StoredImageFiles, storage_service
 
 router = APIRouter(prefix="/api")
@@ -108,16 +108,6 @@ def _load_clusters_list() -> list[dict]:
     if not settings.CLUSTERS_PATH.exists():
         return []
     return json.loads(settings.CLUSTERS_PATH.read_text(encoding="utf-8"))
-
-
-def _load_pca_meta() -> dict[str, Any]:
-    if not settings.PCA_META_PATH.exists():
-        return {}
-    try:
-        data = json.loads(settings.PCA_META_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return data if isinstance(data, dict) else {}
 
 
 def _count_atlases() -> int:
@@ -189,7 +179,7 @@ async def get_dataset_meta():
     total_points, bounds = await run_in_threadpool(get_dataset_bounds)
     clusters = await run_in_threadpool(_load_clusters_list)
     atlas_count = await run_in_threadpool(_count_atlases)
-    pca_meta = await run_in_threadpool(_load_pca_meta)
+    pca_meta = await run_in_threadpool(load_pca_meta) or {}
 
     reducer_type = str(pca_meta.get("reducer_type") or "pca")
     raw_variance = pca_meta.get("explained_variance_ratio")

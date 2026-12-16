@@ -94,7 +94,6 @@ class Settings:
 
     BATCH_SIZE: int = _get_int("BATCH_SIZE", default=512)
     NUM_WORKERS: int = _get_int("NUM_WORKERS", default=6)
-    PREFETCH_FACTOR: int = _get_int("PREFETCH_FACTOR", default=4)
 
     EMBEDDING_DIM: int = 512
     PCA_COMPONENTS: int = _get_int("PCA_COMPONENTS", default=3)
@@ -103,9 +102,6 @@ class Settings:
     N_CLUSTERS: int = _get_int("N_CLUSTERS", default=40)
 
     RAW_DATA_DIR: Path = BASE_DIR / "raw_data"
-    METADATA_CACHE_PATH: Path = BASE_DIR / (
-        "metadata_cache_dry_run.parquet" if DRY_RUN else "metadata_cache.parquet"
-    )
     RAW_EMBEDDINGS_PATH: Path = BASE_DIR / (
         "raw_embeddings_dry_run.parquet" if DRY_RUN else "raw_embeddings.parquet"
     )

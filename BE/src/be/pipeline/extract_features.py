@@ -321,7 +321,6 @@ def main() -> None:
         cache_dir=str(settings.HF_HOME),
     )
     extractor.load()
-    load_clip_processor(MODEL_ID)
 
     dataset = VideoGameBunnyDataset(records=records, images_root=images_root)
     collator = ClipCollator(model_id=MODEL_ID)

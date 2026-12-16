@@ -1,4 +1,3 @@
-import json
 import os
 import sqlite3
 import time
@@ -19,7 +18,7 @@ from be.config import settings
 from be.infrastructure.metadata_db import (
     build_clusters_metadata,
     build_metadata_db,
-    save_clusters_json,
+    save_json_atomic,
 )
 
 INPUT_FILE = settings.RAW_EMBEDDINGS_PATH
@@ -145,13 +144,6 @@ def _load_existing_atlas_mappings(db_path: Path) -> dict[str, tuple[int, int]]:
         return {}
 
 
-def _save_json_atomic(data: dict, path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(".json.tmp")
-    tmp_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.replace(tmp_path, path)
-
-
 def main() -> None:
     if not INPUT_FILE.exists():
         raise FileNotFoundError(
@@ -229,7 +221,9 @@ def main() -> None:
         n_init=3,
     ).fit(cluster_input)
     clusters = km.labels_.astype(np.uint16)
-    save_clusters_json(build_clusters_metadata(clusters, n_clusters), CLUSTERS_PATH)
+    save_json_atomic(
+        build_clusters_metadata(clusters, n_clusters), CLUSTERS_PATH, compact=True
+    )
     print(
         f"[SUKCES] Zapisano klastry ({CLUSTERS_PATH.name}) w {time.perf_counter() - t_km:.2f} s."
     )
@@ -257,7 +251,7 @@ def main() -> None:
         "n_samples": int(n_samples),
         "n_clusters": int(n_clusters),
     }
-    _save_json_atomic(pca_meta, PCA_META_PATH)
+    save_json_atomic(pca_meta, PCA_META_PATH)
     print(f"[SUKCES] Zapisano metadane PCA: {PCA_META_PATH}")
 
     # ---------------------------------------------------------

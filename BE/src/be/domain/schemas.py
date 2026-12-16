@@ -3,16 +3,6 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 
-class InferenceResult(BaseModel):
-    x: float = Field(..., description="Koordynata X w przestrzeni PCA 3D")
-    y: float = Field(..., description="Koordynata Y w przestrzeni PCA 3D")
-    z: float = Field(..., description="Koordynata Z w przestrzeni PCA 3D")
-
-    model_config = ConfigDict(
-        json_schema_extra={"example": {"x": 4.12, "y": -1.34, "z": 8.01}}
-    )
-
-
 class UserSampleResponse(BaseModel):
     id: str = Field(..., description="Unikalny identyfikator próbki UUID")
     x: float = Field(..., description="Koordynata X w przestrzeni PCA 3D")

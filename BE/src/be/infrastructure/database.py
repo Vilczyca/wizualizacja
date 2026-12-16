@@ -74,8 +74,8 @@ def get_connection() -> Iterator[sqlite3.Connection]:
 
 
 def init_db() -> None:
-    with get_connection() as conn:
-        _ensure_schema(conn)
+    with get_connection():
+        pass
 
 
 def insert_user_sample(
@@ -88,38 +88,9 @@ def insert_user_sample(
     category: str = "",
     caption: str = "",
 ) -> UserSampleRecord:
-    created_at = datetime.now(UTC).isoformat()
-    record = UserSampleRecord(
-        id=sample_id,
-        filename=filename,
-        thumb_filename=thumb_filename,
-        category=category.strip(),
-        caption=caption.strip(),
-        x=x,
-        y=y,
-        z=z,
-        created_at=created_at,
-    )
-    with get_connection() as conn:
-        conn.execute(
-            """
-            INSERT INTO user_samples (
-                id, filename, thumb_filename, category, caption, x, y, z, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
-            """,
-            (
-                record.id,
-                record.filename,
-                record.thumb_filename,
-                record.category,
-                record.caption,
-                record.x,
-                record.y,
-                record.z,
-                record.created_at,
-            ),
-        )
-    return record
+    return insert_user_samples_batch(
+        [(sample_id, filename, thumb_filename, x, y, z, category, caption)]
+    )[0]
 
 
 def insert_user_samples_batch(
