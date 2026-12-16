@@ -26,11 +26,11 @@ import {
   type UserSample,
 } from "../../api";
 
-const MIN_DISTANCE = 6;
+const MIN_DISTANCE = 0.5;
 const MAX_DISTANCE = 200;
-const CLUSTER_DETAIL_ZOOM = 52;
-const CLUSTER_FOCUS_ZOOM = 72;
-const COORDINATE_SEARCH_ZOOM = 98;
+const CLUSTER_DETAIL_ZOOM = 30;
+const CLUSTER_FOCUS_ZOOM = 45;
+const COORDINATE_SEARCH_ZOOM = 82;
 const GIZMO_MARGIN = 88;
 const GIZMO_HOVER_RADIUS = 64;
 const LEGEND_LEFT = 156;
@@ -43,6 +43,36 @@ const coordinateFormatter = new Intl.NumberFormat("pl-PL", {
 function formatRange(min: number | undefined, max: number | undefined) {
   if (min === undefined || max === undefined) return "[—, —]";
   return `[${coordinateFormatter.format(min)}, ${coordinateFormatter.format(max)}]`;
+}
+
+function parseCoordinateInput(raw: string): number {
+  const normalized = raw
+    .trim()
+    .replace(/\u2212/g, "-")
+    .replace(/\s+/g, "")
+    .replace(",", ".");
+  if (normalized === "") return NaN;
+  return Number(normalized);
+}
+
+function findNearestClusterId(
+  points: Point[],
+  x: number,
+  y: number,
+  z: number,
+): number | null {
+  let nearestClusterId: number | null = null;
+  let nearestDistance = Infinity;
+  for (let i = 0; i < points.length; i++) {
+    const point = points[i];
+    const distance =
+      (point.x - x) ** 2 + (point.y - y) ** 2 + (point.z - z) ** 2;
+    if (distance < nearestDistance) {
+      nearestDistance = distance;
+      nearestClusterId = point.cluster;
+    }
+  }
+  return nearestClusterId;
 }
 
 function distanceToZoom(distance: number) {
@@ -297,18 +327,12 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
     if (!sample || sample.id === lastFocusedUploadId.current) return;
 
     lastFocusedUploadId.current = sample.id;
-    let nearestClusterId: number | null = null;
-    let nearestDistance = Infinity;
-    points.forEach((point) => {
-      const distance =
-        (point.x - sample.x) ** 2 +
-        (point.y - sample.y) ** 2 +
-        (point.z - sample.z) ** 2;
-      if (distance < nearestDistance) {
-        nearestDistance = distance;
-        nearestClusterId = point.cluster;
-      }
-    });
+    const nearestClusterId = findNearestClusterId(
+      points,
+      sample.x,
+      sample.y,
+      sample.z,
+    );
     focusOnPosition(sample.x, sample.y, sample.z, nearestClusterId);
   }, [focusOnPosition, points, uploadedSamples]);
 
@@ -317,13 +341,10 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
     if (!points) return;
 
     const { x, y, z } = coordinateQuery;
-    const targetX = Number(x);
-    const targetY = Number(y);
-    const targetZ = Number(z);
+    const targetX = parseCoordinateInput(x);
+    const targetY = parseCoordinateInput(y);
+    const targetZ = parseCoordinateInput(z);
     if (
-      x.trim() === "" ||
-      y.trim() === "" ||
-      z.trim() === "" ||
       !Number.isFinite(targetX) ||
       !Number.isFinite(targetY) ||
       !Number.isFinite(targetZ)
@@ -463,8 +484,10 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
               <span>{axis.toUpperCase()}</span>
               <input
                 id={axis === "x" ? "coordinate-x" : undefined}
-                type="number"
-                step="any"
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                spellCheck={false}
                 value={coordinateQuery[axis]}
                 disabled={!points}
                 onChange={(event) => {
@@ -510,7 +533,7 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
       </form>
 
       <Canvas
-        camera={{ position: [0, 0, 50], fov: 60 }}
+        camera={{ position: [0, 0, 50], fov: 60, near: 0.05 }}
         dpr={[1, 1.5]}
         frameloop="demand"
       >
@@ -519,6 +542,7 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
           makeDefault
           minDistance={MIN_DISTANCE}
           maxDistance={MAX_DISTANCE}
+          zoomSpeed={1.25}
           onChange={handleControlsChange}
         />
 
@@ -595,7 +619,21 @@ export function Scene3D({ uploadedSamples }: Scene3DProps) {
                     onClick={(event) => {
                       event.stopPropagation();
                       setFocusedPointIndex(null);
-                      focusOnPosition(sample.x, sample.y, sample.z, null, COORDINATE_SEARCH_ZOOM);
+                      const nearestClusterId = points
+                        ? findNearestClusterId(
+                            points,
+                            sample.x,
+                            sample.y,
+                            sample.z,
+                          )
+                        : null;
+                      focusOnPosition(
+                        sample.x,
+                        sample.y,
+                        sample.z,
+                        nearestClusterId,
+                        COORDINATE_SEARCH_ZOOM,
+                      );
                     }}
                   >
                     {sample.category || `Zdjęcie ${index + 1}`} · pokaż na mapie

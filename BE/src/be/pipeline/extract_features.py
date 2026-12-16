@@ -7,30 +7,37 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+# isort: split
+from be.config import settings
+
+# isort: split
 import pandas as pd
-import pyarrow as pa
 import torch
 from huggingface_hub import hf_hub_download
 from PIL import Image, UnidentifiedImageError
 from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
-from transformers import CLIPModel, CLIPProcessor
+from transformers import CLIPProcessor
 
-from be.config import settings
+# isort: split
+from be.infrastructure.image_index import build_file_index, resolve_image_path
+from be.services.feature_extractor import (
+    ClipFeatureExtractor,
+    load_clip_processor,
+    resolve_device,
+)
 
 DRY_RUN = settings.DRY_RUN
 DRY_RUN_LIMIT = settings.DRY_RUN_LIMIT
 
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 MODEL_ID = settings.CLIP_MODEL_ID
 DATASET_ID = settings.DATASET_ID
 
 BATCH_SIZE = settings.BATCH_SIZE
 NUM_WORKERS = settings.NUM_WORKERS
-CHECKPOINT_FREQ = settings.CHECKPOINT_FREQ
 
 RAW_DATA_DIR = settings.RAW_DATA_DIR
-BASE_OUTPUT_DIR = settings.CHECKPOINTS_DIR
+OUTPUT_FILE = settings.RAW_EMBEDDINGS_PATH
 
 
 def extract_caption(record: dict[str, Any]) -> str:
@@ -180,54 +187,18 @@ def prepare_full_train_data() -> tuple[list[dict[str, Any]], Path]:
     return list(unique_records.values()), extract_dir
 
 
-def apply_resume_filter(
-    records: list[dict[str, Any]], checkpoints_dir: Path
-) -> tuple[list[dict[str, Any]], int]:
-
-    if not checkpoints_dir.exists():
-        return records, 1
-
-    parquet_files = sorted(checkpoints_dir.glob("features_ckpt_*.parquet"))
-    if not parquet_files:
-        return records, 1
-
-    print("[RESUME] Wykryto istniejące checkpointy. Analizowanie stanu postępu...")
-    processed_images: set[str] = set()
-    highest_idx = 0
-
-    for path in parquet_files:
-        try:
-            df = pd.read_parquet(path, engine="pyarrow", columns=["image_path"])
-            processed_images.update(df["image_path"].tolist())
-
-            file_num = int(path.stem.split("_")[-1])
-            highest_idx = max(highest_idx, file_num)
-        except (pa.ArrowInvalid, OSError, ValueError, KeyError) as e:
-            print(f"[WARN] Zignorowano uszkodzony checkpoint '{path.name}': {e}")
-
-    if not processed_images:
-        return records, 1
-
-    remaining = [r for r in records if str(r.get("image", "")) not in processed_images]
-    print(
-        f"[RESUME] Ominięto {len(records) - len(remaining)} przetworzonych rekordów. "
-        f"Pozostało: {len(remaining)}"
-    )
-
-    return remaining, highest_idx + 1
-
-
 class VideoGameBunnyDataset(Dataset):
     def __init__(self, records: list[dict[str, Any]], images_root: Path) -> None:
         self.records = records
         self.images_root = images_root
-        self.suffix_index: dict[str, Path] = {}
-        self.basename_index: dict[str, Path] = {}
-        self._build_file_index()
+        print("[INFO] Budowanie szybkiego indeksu ścieżek obrazów...")
+        self.suffix_index, self.basename_index = build_file_index(self.images_root)
 
         if self.records:
             sample_rel = str(self.records[0].get("image", ""))
-            resolved_sample = self._resolve_image_path(sample_rel)
+            resolved_sample = resolve_image_path(
+                sample_rel, self.suffix_index, self.basename_index
+            )
             if resolved_sample is None:
                 sample_files = list(self.suffix_index.values())[:5]
                 raise FileNotFoundError(
@@ -235,35 +206,8 @@ class VideoGameBunnyDataset(Dataset):
                     f"Przykładowe pliki: {sample_files}"
                 )
 
-    def _build_file_index(self) -> None:
-        print("[INFO] Budowanie szybkiego indeksu ścieżek obrazów...")
-        for root, _, files in os.walk(self.images_root):
-            root_path = Path(root)
-            for fname in files:
-                full_path = root_path / fname
-                rel_posix = full_path.relative_to(self.images_root).as_posix().lower()
-                parts = rel_posix.split("/")
-                self.suffix_index[rel_posix] = full_path
-                if len(parts) >= 2:
-                    tail_two = "/".join(parts[-2:])
-                    self.suffix_index.setdefault(tail_two, full_path)
-                self.basename_index.setdefault(fname.lower(), full_path)
-
     def __len__(self) -> int:
         return len(self.records)
-
-    def _resolve_image_path(self, rel_path: str) -> Path | None:
-        norm = rel_path.replace("\\", "/").lstrip("/").lower()
-        if norm in self.suffix_index:
-            return self.suffix_index[norm]
-
-        parts = norm.split("/")
-        if len(parts) >= 2:
-            tail_two = "/".join(parts[-2:])
-            if tail_two in self.suffix_index:
-                return self.suffix_index[tail_two]
-
-        return self.basename_index.get(parts[-1])
 
     def __getitem__(self, idx: int) -> dict[str, Any] | None:
         record = self.records[idx]
@@ -271,13 +215,15 @@ class VideoGameBunnyDataset(Dataset):
         if not rel_image or not isinstance(rel_image, str):
             return None
 
-        img_path = self._resolve_image_path(rel_image)
+        img_path = resolve_image_path(rel_image, self.suffix_index, self.basename_index)
         if img_path is None:
             return None
 
         try:
             with Image.open(img_path) as img:
+                img.draft("RGB", (512, 512))
                 rgb_image = img.convert("RGB")
+                rgb_image.thumbnail((512, 512), Image.Resampling.BILINEAR)
         except (OSError, UnidentifiedImageError):
             return None
 
@@ -300,9 +246,7 @@ class ClipCollator:
         self, batch: list[dict[str, Any] | None]
     ) -> tuple[dict[str, torch.Tensor] | None, list[dict[str, Any]]]:
         if self.processor is None:
-            self.processor = CLIPProcessor.from_pretrained(
-                self.model_id, local_files_only=True
-            )
+            self.processor = load_clip_processor(self.model_id)
 
         valid_items = [item for item in batch if item is not None]
         if not valid_items:
@@ -323,48 +267,60 @@ class ClipCollator:
         return dict(inputs), metadata
 
 
-def save_checkpoint(
+def save_embeddings(
     features: list[list[float]],
     metadata: list[dict[str, Any]],
-    ckpt_idx: int,
-    output_dir: Path,
+    output_file: Path,
 ) -> None:
     if not features:
-        return
+        raise ValueError("Brak wyekstrahowanych cech do zapisania.")
 
-    filename = output_dir / f"features_ckpt_{ckpt_idx:04d}.parquet"
     df = pd.DataFrame(metadata)
     df["embedding"] = features
-    df.to_parquet(filename, engine="pyarrow", index=False)
+    if df["embedding"].isna().any():
+        raise ValueError("Wykryto puste wartości (NaN) w kolumnie embedding!")
+
+    output_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = output_file.with_suffix(".parquet.tmp")
+    df.to_parquet(tmp_path, engine="pyarrow", index=False)
+    os.replace(tmp_path, output_file)
 
 
 def main() -> None:
-    if DEVICE != "cuda":
-        raise RuntimeError("CUDA nie jest dostępna!")
+    device = resolve_device()
+    if device == "cpu":
+        print(
+            "[WARN] Brak akceleracji GPU (CUDA/MPS) — ekstrakcja cech na CPU "
+            "będzie znacznie wolniejsza."
+        )
 
-    BASE_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    torch.cuda.reset_peak_memory_stats()
+    if device == "cuda":
+        torch.cuda.reset_peak_memory_stats()
+        device_label = f"GPU: {torch.cuda.get_device_name(0)}"
+    else:
+        device_label = f"Urządzenie: {device.upper()}"
 
     mode_label = (
         f"DRY RUN (eval, limit={DRY_RUN_LIMIT})"
         if DRY_RUN
         else "PEŁNY PRZEBIEG (train)"
     )
-    print(f"[START] Tryb: {mode_label} | GPU: {torch.cuda.get_device_name(0)}")
+    print(f"[START] Tryb: {mode_label} | {device_label}")
 
     records, images_root = (
         prepare_dry_run_data() if DRY_RUN else prepare_full_train_data()
     )
 
-    records, start_ckpt_idx = apply_resume_filter(records, BASE_OUTPUT_DIR)
-
     if not records:
-        print("[SUKCES] Brak pozostałych obrazów do przetworzenia.")
+        print("[WARN] Brak obrazów do przetworzenia.")
         return
 
-    model = CLIPModel.from_pretrained(MODEL_ID, torch_dtype=torch.float16).to(DEVICE)
-    model.eval()
-    CLIPProcessor.from_pretrained(MODEL_ID)
+    extractor = ClipFeatureExtractor(
+        model_id=MODEL_ID,
+        device=device,
+        cache_dir=str(settings.HF_HOME),
+    )
+    extractor.load()
 
     dataset = VideoGameBunnyDataset(records=records, images_root=images_root)
     collator = ClipCollator(model_id=MODEL_ID)
@@ -375,15 +331,14 @@ def main() -> None:
         shuffle=False,
         num_workers=NUM_WORKERS,
         collate_fn=collator,
-        pin_memory=True,
+        pin_memory=(device == "cuda"),
         persistent_workers=NUM_WORKERS > 0,
+        prefetch_factor=1 if NUM_WORKERS > 0 else None,
         drop_last=False,
     )
 
-    features_buffer: list[list[float]] = []
-    metadata_buffer: list[dict[str, Any]] = []
-    checkpoint_idx = start_ckpt_idx
-    total_processed = 0
+    all_features: list[list[float]] = []
+    all_metadata: list[dict[str, Any]] = []
 
     start_time = time.perf_counter()
 
@@ -391,42 +346,26 @@ def main() -> None:
         if inputs is None or not meta:
             continue
 
-        gpu_inputs = {k: v.to(DEVICE, non_blocking=True) for k, v in inputs.items()}
+        feats = extractor.extract_inputs(inputs)
+        all_features.extend(feats.tolist())
+        all_metadata.extend(meta)
 
-        with torch.amp.autocast("cuda"), torch.no_grad():
-            outputs = model.get_image_features(**gpu_inputs)
-            img_feats = (
-                outputs if isinstance(outputs, torch.Tensor) else outputs.pooler_output
-            )
-            img_feats = img_feats / img_feats.norm(p=2, dim=-1, keepdim=True)
+    save_embeddings(all_features, all_metadata, OUTPUT_FILE)
 
-        features_buffer.extend(img_feats.to(torch.float32).cpu().numpy().tolist())
-        metadata_buffer.extend(meta)
-        total_processed += len(meta)
-
-        if len(features_buffer) >= CHECKPOINT_FREQ:
-            save_checkpoint(
-                features_buffer, metadata_buffer, checkpoint_idx, BASE_OUTPUT_DIR
-            )
-            features_buffer.clear()
-            metadata_buffer.clear()
-            checkpoint_idx += 1
-
-    if features_buffer:
-        save_checkpoint(
-            features_buffer, metadata_buffer, checkpoint_idx, BASE_OUTPUT_DIR
-        )
-
+    total_processed = len(all_metadata)
     elapsed = time.perf_counter() - start_time
     throughput = total_processed / elapsed if elapsed > 0 else 0.0
-    peak_vram_gb = torch.cuda.max_memory_allocated() / (1024**3)
+    size_mb = OUTPUT_FILE.stat().st_size / (1024**2)
 
     print("\n" + "=" * 50)
     print(f"[SUKCES] Wyekstrahowano {total_processed} z {len(records)} kadrów.")
+    print(f"[SUKCES] Zapisano plik: {OUTPUT_FILE} ({size_mb:.2f} MB)")
     print(
         f"[METRYKI] Czas obliczeń CLIP: {elapsed:.2f} s | Przepustowość: {throughput:.1f} img/s"
     )
-    print(f"[METRYKI] Szczytowe zużycie VRAM: {peak_vram_gb:.2f} GB")
+    if device == "cuda":
+        peak_vram_gb = torch.cuda.max_memory_allocated() / (1024**3)
+        print(f"[METRYKI] Szczytowe zużycie VRAM: {peak_vram_gb:.2f} GB")
     print("=" * 50)
 
 

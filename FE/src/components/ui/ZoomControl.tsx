@@ -15,7 +15,7 @@ export function ZoomControl({ value, onChange }: ZoomControlProps) {
         type="range"
         min="0"
         max="100"
-        step="1"
+        step="0.5"
         value={value}
         aria-label="Przybliżenie widoku"
         onChange={(event) => onChange(Number(event.currentTarget.value))}

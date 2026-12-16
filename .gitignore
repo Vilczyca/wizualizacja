@@ -1,0 +1,59 @@
+# Środowisko i sekrety
+.env
+.env.*
+!.env.example
+*.local
+
+# IDE i edytory
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Systemowe
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Python / Ruff / Pytest / UV
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+*.egg-info/
+
+# Node / Logi
+node_modules/
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Bazy danych i artefakty ML/danych
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.parquet
+*.arrow
+*.pkl
+*.jsonl
+
+# Docker (lokalne nadpisania)
+docker-compose.override.yml
+
+# Poświadczenia i lokalna konfiguracja Cloudflare Tunnel
+cloudflared/config.yml
+cloudflared/*.json
+cloudflared/*.pem
+cloudflared/*.crt
+cloudflared/*.key

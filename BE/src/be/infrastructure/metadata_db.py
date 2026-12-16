@@ -6,6 +6,7 @@ import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -49,13 +50,13 @@ def build_clusters_metadata(labels: np.ndarray, n_clusters: int) -> list[dict]:
     return result
 
 
-def save_clusters_json(clusters: list[dict], path: Path) -> None:
+def save_json_atomic(data: Any, path: Path, *, compact: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_suffix(".json.tmp")
-    tmp_path.write_text(
-        json.dumps(clusters, separators=(",", ":")),
-        encoding="utf-8",
+    content = (
+        json.dumps(data, separators=(",", ":")) if compact else json.dumps(data, indent=2)
     )
+    tmp_path.write_text(content, encoding="utf-8")
     os.replace(tmp_path, path)
 
 
@@ -283,6 +284,78 @@ def search_samples_fts(
                 (fts_query, cluster, limit, offset),
             ).fetchall()
         return [_row_to_sample(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def get_atlas_tile_by_image_path(rel_path: str) -> tuple[int, int] | None:
+    """Wyszukuje (atlas_id, tile_index) po ścieżce image_path w metadata.db."""
+    if not settings.METADATA_DB_PATH.exists():
+        return None
+
+    clean = rel_path.strip().replace("\\", "/")
+    if not clean:
+        return None
+
+    without_dot = clean.lstrip("/").removeprefix("./")
+    if not without_dot:
+        return None
+
+    with_dot = f"./{without_dot}"
+    basename = without_dot.rsplit("/", 1)[-1]
+
+    conn = _open_readonly_connection()
+    try:
+        row = conn.execute(
+            "SELECT atlas_id, tile_index FROM samples WHERE image_path = ? LIMIT 1;",
+            (rel_path,),
+        ).fetchone()
+
+        if row is None:
+            row = conn.execute(
+                """
+                SELECT atlas_id, tile_index
+                FROM samples
+                WHERE image_path IN (?, ?, ?)
+                LIMIT 1;
+                """,
+                (clean, without_dot, with_dot),
+            ).fetchone()
+
+        if row is None and "/" in without_dot:
+            row = conn.execute(
+                """
+                SELECT atlas_id, tile_index
+                FROM samples
+                WHERE image_path LIKE ? ESCAPE '\\'
+                LIMIT 1;
+                """,
+                (f"%/{_escape_like(without_dot)}",),
+            ).fetchone()
+
+        if row is None and basename:
+            row = conn.execute(
+                """
+                SELECT atlas_id, tile_index
+                FROM samples
+                WHERE image_path = ? OR image_path LIKE ? ESCAPE '\\'
+                LIMIT 1;
+                """,
+                (basename, f"%/{_escape_like(basename)}"),
+            ).fetchone()
+
+        if row is None:
+            return None
+
+        atlas_id = int(row["atlas_id"])
+        tile_index = int(row["tile_index"])
+        if atlas_id >= 0 and tile_index >= 0:
+            return atlas_id, tile_index
+        return None
     finally:
         conn.close()
 
