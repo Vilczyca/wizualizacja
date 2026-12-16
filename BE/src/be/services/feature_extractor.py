@@ -4,8 +4,9 @@ from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
-from be.config import settings
 from PIL import Image
+
+from be.config import settings
 
 os.environ["HF_HOME"] = str(settings.HF_HOME)
 
