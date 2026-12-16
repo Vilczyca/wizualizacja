@@ -128,19 +128,11 @@ def _count_atlases() -> int:
 
 def _collect_health_status() -> HealthResponse:
     atlas_count = _count_atlases()
-    legacy_reducer_path = getattr(
-        settings,
-        "LEGACY_UMAP_MODEL_PATH",
-        getattr(settings, "UMAP_MODEL_PATH", None),
-    )
-    reducer_exists = settings.REDUCER_MODEL_PATH.exists() or (
-        legacy_reducer_path is not None and legacy_reducer_path.exists()
-    )
     artifacts = {
         "viz_data": settings.VIZ_DATA_PATH.exists(),
         "metadata_db": settings.METADATA_DB_PATH.exists(),
         "clusters": settings.CLUSTERS_PATH.exists(),
-        "reducer_model": reducer_exists,
+        "reducer_model": settings.REDUCER_MODEL_PATH.exists(),
         "atlases": atlas_count > 0,
         "user_features": settings.USER_FEATURES_PATH.exists(),
     }

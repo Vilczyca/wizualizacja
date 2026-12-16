@@ -39,11 +39,6 @@ def _get_int(name: str, default: int) -> int:
     return int(raw) if raw and raw.strip() else default
 
 
-def _get_float(name: str, default: float) -> float:
-    raw = os.getenv(name)
-    return float(raw) if raw and raw.strip() else default
-
-
 def _resolve_path(env_name: str, default_path: Path) -> Path:
     """Rozwiązuje ścieżkę z env niezależnie od cwd (względem cwd jeśli istnieje, inaczej BE_ROOT)."""
     raw = os.getenv(env_name)
@@ -105,9 +100,6 @@ class Settings:
     PCA_COMPONENTS: int = _get_int("PCA_COMPONENTS", default=3)
     EMBEDDING_NORM: str = _get_embedding_norm()
 
-    UMAP_PCA_DIM: int = _get_int("UMAP_PCA_DIM", default=50)
-    UMAP_N_NEIGHBORS: int = _get_int("UMAP_N_NEIGHBORS", default=30)
-    UMAP_MIN_DIST: float = _get_float("UMAP_MIN_DIST", default=0.1)
     N_CLUSTERS: int = _get_int("N_CLUSTERS", default=40)
 
     RAW_DATA_DIR: Path = BASE_DIR / "raw_data"
@@ -122,12 +114,6 @@ class Settings:
         / "models"
         / ("pca_reducer_dry_run.pkl" if DRY_RUN else "pca_reducer.pkl")
     )
-    LEGACY_UMAP_MODEL_PATH: Path = (
-        BASE_DIR
-        / "models"
-        / ("umap_reducer_dry_run.pkl" if DRY_RUN else "umap_reducer.pkl")
-    )
-    UMAP_MODEL_PATH: Path = REDUCER_MODEL_PATH
     PCA_META_PATH: Path = (
         BASE_DIR / "models" / ("pca_meta_dry_run.json" if DRY_RUN else "pca_meta.json")
     )

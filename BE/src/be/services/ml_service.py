@@ -61,19 +61,12 @@ class MLService:
         if settings.REDUCER_MODEL_PATH.is_file():
             return self._load_reducer_from_path(settings.REDUCER_MODEL_PATH)
 
-        if settings.LEGACY_UMAP_MODEL_PATH.is_file():
-            print(
-                f"[WARN] Nie znaleziono {settings.REDUCER_MODEL_PATH.name}; "
-                f"używam starszego reduktora UMAP: {settings.LEGACY_UMAP_MODEL_PATH}."
-            )
-            return self._load_reducer_from_path(settings.LEGACY_UMAP_MODEL_PATH)
-
         self.reducer = None
         self.reducer_path = None
         if not self.mock_mode:
             msg = (
-                f"Brak wytrenowanego reduktora ({settings.REDUCER_MODEL_PATH} ani "
-                f"{settings.LEGACY_UMAP_MODEL_PATH}). Uruchom python -m be.pipeline.train_reducer."
+                f"Brak wytrenowanego reduktora ({settings.REDUCER_MODEL_PATH}). "
+                "Uruchom python -m be.pipeline.train_reducer."
             )
             self.last_error = msg
             print(f"[WARN] {msg}")
