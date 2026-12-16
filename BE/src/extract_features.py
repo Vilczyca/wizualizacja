@@ -1,5 +1,4 @@
 import json
-import os
 import shutil
 import subprocess
 import time
@@ -7,6 +6,10 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+# isort: split
+from be.config import settings
+
+# isort: split
 import pandas as pd
 import pyarrow as pa
 import torch
@@ -14,14 +17,19 @@ from huggingface_hub import hf_hub_download
 from PIL import Image, UnidentifiedImageError
 from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
-from transformers import CLIPModel, CLIPProcessor
+from transformers import CLIPProcessor
 
-from be.config import settings
+# isort: split
+from be.infrastructure.image_index import build_file_index, resolve_image_path
+from be.services.feature_extractor import (
+    ClipFeatureExtractor,
+    load_clip_processor,
+    resolve_device,
+)
 
 DRY_RUN = settings.DRY_RUN
 DRY_RUN_LIMIT = settings.DRY_RUN_LIMIT
 
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 MODEL_ID = settings.CLIP_MODEL_ID
 DATASET_ID = settings.DATASET_ID
 
@@ -221,13 +229,14 @@ class VideoGameBunnyDataset(Dataset):
     def __init__(self, records: list[dict[str, Any]], images_root: Path) -> None:
         self.records = records
         self.images_root = images_root
-        self.suffix_index: dict[str, Path] = {}
-        self.basename_index: dict[str, Path] = {}
-        self._build_file_index()
+        print("[INFO] Budowanie szybkiego indeksu ścieżek obrazów...")
+        self.suffix_index, self.basename_index = build_file_index(self.images_root)
 
         if self.records:
             sample_rel = str(self.records[0].get("image", ""))
-            resolved_sample = self._resolve_image_path(sample_rel)
+            resolved_sample = resolve_image_path(
+                sample_rel, self.suffix_index, self.basename_index
+            )
             if resolved_sample is None:
                 sample_files = list(self.suffix_index.values())[:5]
                 raise FileNotFoundError(
@@ -235,35 +244,8 @@ class VideoGameBunnyDataset(Dataset):
                     f"Przykładowe pliki: {sample_files}"
                 )
 
-    def _build_file_index(self) -> None:
-        print("[INFO] Budowanie szybkiego indeksu ścieżek obrazów...")
-        for root, _, files in os.walk(self.images_root):
-            root_path = Path(root)
-            for fname in files:
-                full_path = root_path / fname
-                rel_posix = full_path.relative_to(self.images_root).as_posix().lower()
-                parts = rel_posix.split("/")
-                self.suffix_index[rel_posix] = full_path
-                if len(parts) >= 2:
-                    tail_two = "/".join(parts[-2:])
-                    self.suffix_index.setdefault(tail_two, full_path)
-                self.basename_index.setdefault(fname.lower(), full_path)
-
     def __len__(self) -> int:
         return len(self.records)
-
-    def _resolve_image_path(self, rel_path: str) -> Path | None:
-        norm = rel_path.replace("\\", "/").lstrip("/").lower()
-        if norm in self.suffix_index:
-            return self.suffix_index[norm]
-
-        parts = norm.split("/")
-        if len(parts) >= 2:
-            tail_two = "/".join(parts[-2:])
-            if tail_two in self.suffix_index:
-                return self.suffix_index[tail_two]
-
-        return self.basename_index.get(parts[-1])
 
     def __getitem__(self, idx: int) -> dict[str, Any] | None:
         record = self.records[idx]
@@ -271,13 +253,15 @@ class VideoGameBunnyDataset(Dataset):
         if not rel_image or not isinstance(rel_image, str):
             return None
 
-        img_path = self._resolve_image_path(rel_image)
+        img_path = resolve_image_path(rel_image, self.suffix_index, self.basename_index)
         if img_path is None:
             return None
 
         try:
             with Image.open(img_path) as img:
+                img.draft("RGB", (512, 512))
                 rgb_image = img.convert("RGB")
+                rgb_image.thumbnail((512, 512), Image.Resampling.BILINEAR)
         except (OSError, UnidentifiedImageError):
             return None
 
@@ -300,9 +284,7 @@ class ClipCollator:
         self, batch: list[dict[str, Any] | None]
     ) -> tuple[dict[str, torch.Tensor] | None, list[dict[str, Any]]]:
         if self.processor is None:
-            self.processor = CLIPProcessor.from_pretrained(
-                self.model_id, local_files_only=True
-            )
+            self.processor = load_clip_processor(self.model_id)
 
         valid_items = [item for item in batch if item is not None]
         if not valid_items:
@@ -339,18 +321,26 @@ def save_checkpoint(
 
 
 def main() -> None:
-    if DEVICE != "cuda":
-        raise RuntimeError("CUDA nie jest dostępna!")
+    device = resolve_device()
+    if device == "cpu":
+        print(
+            "[WARN] Brak akceleracji GPU (CUDA/MPS) — ekstrakcja cech na CPU "
+            "będzie znacznie wolniejsza."
+        )
 
     BASE_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    torch.cuda.reset_peak_memory_stats()
+    if device == "cuda":
+        torch.cuda.reset_peak_memory_stats()
+        device_label = f"GPU: {torch.cuda.get_device_name(0)}"
+    else:
+        device_label = f"Urządzenie: {device.upper()}"
 
     mode_label = (
         f"DRY RUN (eval, limit={DRY_RUN_LIMIT})"
         if DRY_RUN
         else "PEŁNY PRZEBIEG (train)"
     )
-    print(f"[START] Tryb: {mode_label} | GPU: {torch.cuda.get_device_name(0)}")
+    print(f"[START] Tryb: {mode_label} | {device_label}")
 
     records, images_root = (
         prepare_dry_run_data() if DRY_RUN else prepare_full_train_data()
@@ -362,9 +352,13 @@ def main() -> None:
         print("[SUKCES] Brak pozostałych obrazów do przetworzenia.")
         return
 
-    model = CLIPModel.from_pretrained(MODEL_ID, torch_dtype=torch.float16).to(DEVICE)
-    model.eval()
-    CLIPProcessor.from_pretrained(MODEL_ID)
+    extractor = ClipFeatureExtractor(
+        model_id=MODEL_ID,
+        device=device,
+        cache_dir=str(settings.HF_HOME),
+    )
+    extractor.load()
+    load_clip_processor(MODEL_ID)
 
     dataset = VideoGameBunnyDataset(records=records, images_root=images_root)
     collator = ClipCollator(model_id=MODEL_ID)
@@ -375,8 +369,9 @@ def main() -> None:
         shuffle=False,
         num_workers=NUM_WORKERS,
         collate_fn=collator,
-        pin_memory=True,
+        pin_memory=(device == "cuda"),
         persistent_workers=NUM_WORKERS > 0,
+        prefetch_factor=1 if NUM_WORKERS > 0 else None,
         drop_last=False,
     )
 
@@ -391,16 +386,8 @@ def main() -> None:
         if inputs is None or not meta:
             continue
 
-        gpu_inputs = {k: v.to(DEVICE, non_blocking=True) for k, v in inputs.items()}
-
-        with torch.amp.autocast("cuda"), torch.no_grad():
-            outputs = model.get_image_features(**gpu_inputs)
-            img_feats = (
-                outputs if isinstance(outputs, torch.Tensor) else outputs.pooler_output
-            )
-            img_feats = img_feats / img_feats.norm(p=2, dim=-1, keepdim=True)
-
-        features_buffer.extend(img_feats.to(torch.float32).cpu().numpy().tolist())
+        feats = extractor.extract_inputs(inputs)
+        features_buffer.extend(feats.tolist())
         metadata_buffer.extend(meta)
         total_processed += len(meta)
 
@@ -419,14 +406,15 @@ def main() -> None:
 
     elapsed = time.perf_counter() - start_time
     throughput = total_processed / elapsed if elapsed > 0 else 0.0
-    peak_vram_gb = torch.cuda.max_memory_allocated() / (1024**3)
 
     print("\n" + "=" * 50)
     print(f"[SUKCES] Wyekstrahowano {total_processed} z {len(records)} kadrów.")
     print(
         f"[METRYKI] Czas obliczeń CLIP: {elapsed:.2f} s | Przepustowość: {throughput:.1f} img/s"
     )
-    print(f"[METRYKI] Szczytowe zużycie VRAM: {peak_vram_gb:.2f} GB")
+    if device == "cuda":
+        peak_vram_gb = torch.cuda.max_memory_allocated() / (1024**3)
+        print(f"[METRYKI] Szczytowe zużycie VRAM: {peak_vram_gb:.2f} GB")
     print("=" * 50)
 
 

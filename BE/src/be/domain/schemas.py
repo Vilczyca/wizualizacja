@@ -1,10 +1,12 @@
+from typing import Any
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
 class InferenceResult(BaseModel):
-    x: float = Field(..., description="Koordynata X w przestrzeni UMAP 3D")
-    y: float = Field(..., description="Koordynata Y w przestrzeni UMAP 3D")
-    z: float = Field(..., description="Koordynata Z w przestrzeni UMAP 3D")
+    x: float = Field(..., description="Koordynata X w przestrzeni PCA 3D")
+    y: float = Field(..., description="Koordynata Y w przestrzeni PCA 3D")
+    z: float = Field(..., description="Koordynata Z w przestrzeni PCA 3D")
 
     model_config = ConfigDict(
         json_schema_extra={"example": {"x": 4.12, "y": -1.34, "z": 8.01}}
@@ -13,9 +15,9 @@ class InferenceResult(BaseModel):
 
 class UserSampleResponse(BaseModel):
     id: str = Field(..., description="Unikalny identyfikator próbki UUID")
-    x: float = Field(..., description="Koordynata X w przestrzeni UMAP 3D")
-    y: float = Field(..., description="Koordynata Y w przestrzeni UMAP 3D")
-    z: float = Field(..., description="Koordynata Z w przestrzeni UMAP 3D")
+    x: float = Field(..., description="Koordynata X w przestrzeni PCA 3D")
+    y: float = Field(..., description="Koordynata Y w przestrzeni PCA 3D")
+    z: float = Field(..., description="Koordynata Z w przestrzeni PCA 3D")
     category: str = Field(default="", description="Opcjonalna kategoria obrazu")
     caption: str = Field(default="", description="Opcjonalny opis obrazu")
     image_url: str = Field(..., description="Adres URL pełnego podglądu WebP")
@@ -75,3 +77,56 @@ class DatasetMetaResponse(BaseModel):
     atlas_count: int
     clusters_count: int
     bounds: DatasetBounds
+    reducer_type: str = Field(
+        default="pca", description="Typ zastosowanej redukcji wymiarowości"
+    )
+    pca_explained_variance: list[float] | None = Field(
+        default=None,
+        description="Udział wyjaśnionej wariancji kolejnych składowych PCA",
+    )
+    silhouette_3d: float | None = Field(
+        default=None, description="Metryka Silhouette w przestrzeni 3D"
+    )
+
+
+class FeatureSampleInput(BaseModel):
+    sample_id: str | None = Field(
+        default=None, max_length=128, description="Opcjonalny identyfikator próbki"
+    )
+    embedding: list[float] = Field(
+        ...,
+        min_length=512,
+        max_length=512,
+        description="Wektor cech CLIP 512D",
+    )
+    category: str = Field(default="", max_length=100)
+    caption: str = Field(default="", max_length=500)
+
+
+class FeatureIngestRequest(BaseModel):
+    samples: list[FeatureSampleInput] = Field(..., min_length=1, max_length=1000)
+
+
+class FeatureIngestItemResponse(BaseModel):
+    id: str
+    x: float
+    y: float
+    z: float
+    category: str
+    caption: str
+    image_url: str | None = None
+    thumb_url: str | None = None
+    created_at: str
+
+
+class FeatureIngestResponse(BaseModel):
+    count: int
+    features_file: str
+    items: list[FeatureIngestItemResponse]
+
+
+class HealthResponse(BaseModel):
+    status: str
+    artifacts: dict[str, bool]
+    atlas_count: int
+    ml: dict[str, Any]
