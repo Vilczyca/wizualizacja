@@ -44,8 +44,15 @@ def run_cosine_similarity_sanity_check(
     df: pd.DataFrame, query_idx: int = 0, top_k: int = 3
 ) -> None:
     matrix = np.vstack(df["embedding"].to_numpy()).astype(np.float32)
-    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
-    normalized = matrix / np.maximum(norms, 1e-12)
+    raw_norms = np.linalg.norm(matrix, axis=1)
+    if np.isnan(matrix).any() or np.isnan(raw_norms).any():
+        raise ValueError("Macierz wektorów zawiera wartości NaN!")
+
+    min_norm = float(np.min(raw_norms))
+    median_norm = float(np.median(raw_norms))
+    max_norm = float(np.max(raw_norms))
+
+    normalized = matrix / np.maximum(raw_norms[:, np.newaxis], 1e-12)
 
     if np.isnan(normalized).any():
         raise ValueError("Macierz wektorów zawiera wartości NaN po normalizacji!")
@@ -58,6 +65,10 @@ def run_cosine_similarity_sanity_check(
 
     query_row = df.iloc[query_idx]
     print("\n" + "=" * 60)
+    print(
+        f"[SANITY CHECK] Normy L2 surowych wektorów: "
+        f"min={min_norm:.4f} | median={median_norm:.4f} | max={max_norm:.4f}"
+    )
     print(f"[SANITY CHECK] Obraz bazowy (idx={query_idx}): {query_row['image_path']}")
     print(f"Kategoria: {query_row['category']} | Opis: {query_row['caption'][:100]}...")
     print("-" * 60)

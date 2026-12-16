@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -12,6 +13,8 @@ from be.config import settings
 from be.infrastructure.database import init_db
 from be.services.ml_service import ml_service
 
+logger = logging.getLogger(__name__)
+
 
 class CachedStaticFiles(StaticFiles):
     async def get_response(self, path: str, scope: Scope) -> Response:
@@ -23,10 +26,15 @@ class CachedStaticFiles(StaticFiles):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-
     settings.UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    settings.ATLASES_DIR.mkdir(parents=True, exist_ok=True)
     init_db()
-    ml_service.initialize()
+    try:
+        ml_service.initialize(load_clip=False)
+    except (FileNotFoundError, RuntimeError) as exc:
+        logger.warning(
+            "MLService nie został w pełni zainicjalizowany przy starcie: %s", exc
+        )
     yield
 
 
@@ -62,4 +70,4 @@ app.mount(
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run("be.main:app", host="localhost", port=8000, reload=True)
+    uvicorn.run("be.main:app", host="127.0.0.1", port=8000, reload=True)

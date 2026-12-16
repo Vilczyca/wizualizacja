@@ -1,7 +1,7 @@
 [project]
 name = "be"
 version = "0.1.0"
-description = "Backend ekstrakcji cech CLIP, redukcji UMAP 3D oraz API FastAPI dla zbioru VideoGameBunny"
+description = "Backend ekstrakcji cech CLIP, redukcji PCA 3D oraz API FastAPI dla zbioru VideoGameBunny"
 readme = "README.md"
 authors = [
     { name = "xSilverline" }
